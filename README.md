@@ -1,0 +1,113 @@
+# Recepta API — the shared brain
+
+One orchestration layer behind three channels: phone (Vapi), WhatsApp (Meta
+Cloud API), and the website widget. Voice, WhatsApp and web chat are thin
+adapters; all prompting, intent handling, Knowledge Base retrieval and action
+execution live in `app/core`.
+
+## Why it is structured this way
+
+The product's core promise is that the three channels give the same answers. A
+convention ("please don't put prompt text in the channel") does not survive six
+months of feature work, so it is enforced by a test instead:
+
+```
+pytest tests/test_channel_isolation.py
+```
+
+It walks the AST of every file under `app/channels/` and fails the build if one
+imports `anthropic`, `app.core.prompt`, `app.core.tools` or `app.kb`, or carries
+a string literal large enough to be a smuggled prompt. The only sanctioned entry
+point is `Orchestrator.respond()`.
+
+## Layout
+
+```
+app/
+  core/           the brain — channel-agnostic
+    orchestrator.py   respond(ctx, text) -> Reply. The single entry point.
+    prompt.py         the only place prompt text exists
+    tools.py          tool schemas + dispatch
+    deps.py           ports the core depends on (protocols, not classes)
+  kb/             Knowledge Base assembly + document ingest
+  channels/       whatsapp/ web/ voice/ — adapters only
+  booking/        BookingAdapter protocol; internal + Google Calendar impls
+  events/         outbox event bus for automations
+  models/         pydantic domain types
+migrations/       0001_init.sql — apply before running
+```
+
+## Knowledge Base: one source of truth
+
+`kb/service.py` assembles a `KnowledgeBase` per business. Everything else reads
+from it — no channel touches KB tables directly.
+
+Structured facts (hours, services, staff, policies, FAQs) are rendered into the
+cached system prompt on every request. Freeform documents are **not**: they are
+chunked, indexed, and exposed to the model as a `search_knowledge` tool, so the
+cached prefix stays small and voice latency stays predictable. The tool is only
+offered when the business actually has indexed documents.
+
+Retrieval ships on Postgres full-text search with the `romanian` configuration.
+The `kb_chunks.embedding vector(1536)` column exists so moving to semantic
+search is a backfill rather than a migration — see the note in the SQL.
+
+## Prompt caching
+
+`build_system_prompt` returns two blocks: a stable business/behaviour prefix with
+a `cache_control` breakpoint, and a volatile tail holding the current date. Never
+move per-request values into block 0 — `demo-dentplus` interpolated
+`datetime.now()` into its single system string and invalidated the cache on every
+request. `tests/test_prompt.py` guards this.
+
+Verify in production by checking `usage.cache_read_input_tokens > 0` on the
+second message of a conversation; the orchestrator logs it on every call.
+
+## WhatsApp provider: Meta Cloud API
+
+Chosen over Twilio and 360dialog:
+
+- The demo already implements it, so the integration is proven.
+- No per-message BSP markup — relevant at Romanian SMB price points.
+- Direct Graph API access; no third abstraction between us and Meta.
+
+The cost is that Business verification and number provisioning are ours to do
+per client. Per-tenant credentials (`whatsapp_phone_number_id`, `whatsapp_token`)
+live on the `businesses` row, so one deployment serves every client; inbound
+webhooks route by `value.metadata.phone_number_id`.
+
+Every inbound POST is verified against `X-Hub-Signature-256` using
+`WHATSAPP_APP_SECRET`, and **fails closed** if that secret is unset.
+
+## Setup
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+cp .env.example .env          # fill in the keys
+.venv/bin/python -m pytest -q
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+Apply `migrations/0001_init.sql` via `supabase db push` or the SQL editor before
+running against real data.
+
+## Deploy
+
+Railway, via `Procfile` / `nixpacks.toml` / `runtime.txt`.
+
+## Inherited defects deliberately not carried over
+
+From `demo-dentplus`, each now covered by schema constraints or tests:
+
+| Defect | Fix |
+|---|---|
+| Every patient's name and booking rendered into every system prompt | KB carries no other contacts' data; `test_prompt_never_contains_other_customers` |
+| Cancel matched on customer name alone — anyone could cancel a stranger's booking | `BookingAdapter.cancel` is scoped to `contact_id` |
+| Webhook accepted unsigned POSTs from anyone | HMAC verification, fails closed; `test_whatsapp_webhook.py` |
+| `datetime.now()` inside the cached prompt prefix | volatile block after the breakpoint |
+| Tool results never persisted — model forgot a booking had happened | `messages.content jsonb` stores full blocks |
+| Only one tool round-trip supported | `MAX_TOOL_ROUNDS` loop |
+| Dedup set trimmed with `set.pop()`, could evict recent ids and double-reply | `inbound_dedup` table with TTL |
+| In-memory sessions, broken with >1 worker | Postgres-backed conversation store |
+| Blocking `httpx`/`anthropic` calls inside `async def` | async clients throughout |
+| No overlap check — two channels could double-book one slot | `appointments_no_overlap` GiST exclusion constraint |

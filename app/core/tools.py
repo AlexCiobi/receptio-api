@@ -1,0 +1,295 @@
+"""Tool definitions and dispatch.
+
+Tool names and schemas are channel-neutral and language-neutral. The demo used
+Romanian, dental-specific names (`confirma_programare`, fields `zi`/`ora`) which
+could not generalise to a salon or an auto shop.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+from app.booking.base import BookingAdapter
+from app.models.conversation import ChannelContext
+from app.models.kb import KnowledgeBase
+
+logger = logging.getLogger(__name__)
+
+FIND_SLOTS = "find_available_slots"
+BOOK = "book_appointment"
+CANCEL = "cancel_appointment"
+SEARCH = "search_knowledge"
+ESCALATE = "escalate_to_human"
+
+
+def build_tools(kb: KnowledgeBase) -> list[dict[str, Any]]:
+    """Tool specs for one business.
+
+    Order is deterministic: tools are rendered before the system prompt, so a
+    varying tool list would silently break prompt caching.
+    """
+    service_names = [service.name for service in kb.services]
+    service_hint = (
+        f" Trebuie să fie unul dintre: {', '.join(service_names)}."
+        if service_names
+        else ""
+    )
+
+    tools: list[dict[str, Any]] = [
+        {
+            "name": FIND_SLOTS,
+            "description": (
+                "Verifică intervalele libere pentru o programare. Folosește "
+                "întotdeauna această unealtă înainte de a propune o oră clientului. "
+                "Nu inventa niciodată disponibilitate."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "service": {
+                        "type": "string",
+                        "description": "Serviciul dorit." + service_hint,
+                    },
+                    "earliest": {
+                        "type": "string",
+                        "description": (
+                            "Cea mai devreme dată acceptabilă, format ISO 8601 "
+                            "(ex. 2026-09-14T09:00). Omite pentru 'cât mai curând'."
+                        ),
+                    },
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        },
+        {
+            "name": BOOK,
+            "description": (
+                "Confirmă o programare într-un interval returnat anterior de "
+                f"{FIND_SLOTS}. Apelează doar după ce ai numele complet al clientului."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "starts_at": {
+                        "type": "string",
+                        "description": (
+                            "Începutul programării în format ISO 8601, exact cum a "
+                            f"fost returnat de {FIND_SLOTS}."
+                        ),
+                    },
+                    "service": {"type": "string", "description": "Serviciul rezervat."},
+                    "customer_name": {
+                        "type": "string",
+                        "description": "Numele complet al clientului.",
+                    },
+                    "staff_id": {
+                        "type": "string",
+                        "description": "Membrul echipei, dacă a fost cerut explicit.",
+                    },
+                },
+                "required": ["starts_at", "service", "customer_name"],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        },
+        {
+            "name": CANCEL,
+            "description": (
+                "Anulează o programare existentă a acestui client. Poate anula "
+                "numai programările clientului cu care vorbești acum."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "appointment_id": {
+                        "type": "string",
+                        "description": "Id-ul programării, dacă este cunoscut.",
+                    },
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        },
+        {
+            "name": ESCALATE,
+            "description": (
+                "Predă conversația unui coleg uman. Folosește când clientul cere "
+                "explicit, când este o reclamație, sau când nu poți rezolva cererea."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "De ce este nevoie de un om, pe scurt.",
+                    },
+                },
+                "required": ["reason"],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        },
+    ]
+
+    # Only offer retrieval when there is something indexed to retrieve.
+    if kb.has_documents:
+        tools.insert(
+            0,
+            {
+                "name": SEARCH,
+                "description": (
+                    "Caută în documentele afacerii (regulamente, proceduri, "
+                    "informații detaliate) pentru întrebări la care datele de bază "
+                    "nu răspund."
+                ),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Întrebarea, în cuvintele clientului.",
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+                "strict": True,
+            },
+        )
+
+    return tools
+
+
+class ToolDispatcher:
+    """Executes tool calls against real adapters, scoped to one conversation."""
+
+    def __init__(
+        self,
+        ctx: ChannelContext,
+        kb: KnowledgeBase,
+        booking: BookingAdapter,
+        search: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
+        ensure_contact: Callable[[str | None], Awaitable[str]],
+    ) -> None:
+        self._ctx = ctx
+        self._kb = kb
+        self._booking = booking
+        self._search = search
+        self._ensure_contact = ensure_contact
+        self.escalated = False
+        self.escalation_reason: str | None = None
+
+    @property
+    def _tz(self) -> ZoneInfo:
+        return ZoneInfo(self._kb.timezone)
+
+    def _service_id(self, name: str | None) -> str | None:
+        if not name:
+            return None
+        wanted = name.strip().casefold()
+        for service in self._kb.services:
+            if service.name.casefold() == wanted:
+                return service.id
+        # Fall back to a containment match so minor paraphrases still resolve.
+        for service in self._kb.services:
+            if wanted in service.name.casefold() or service.name.casefold() in wanted:
+                return service.id
+        return None
+
+    async def dispatch(self, name: str, args: dict[str, Any]) -> str:
+        """Run one tool call and return its result as a JSON string."""
+        try:
+            result = await self._run(name, args)
+        except Exception:
+            logger.exception(
+                "tool %s failed (business=%s conversation=%s)",
+                name,
+                self._ctx.business_id,
+                self._ctx.conversation_key,
+            )
+            result = {
+                "status": "error",
+                "message": "Unealta a eșuat. Spune clientului că verifici și revii.",
+            }
+        return json.dumps(result, ensure_ascii=False, default=str)
+
+    async def _run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == SEARCH:
+            hits = await self._search(self._ctx.business_id, args["query"])
+            return {"status": "ok", "results": hits}
+
+        if name == FIND_SLOTS:
+            earliest = args.get("earliest")
+            when = (
+                datetime.fromisoformat(earliest)
+                if earliest
+                else datetime.now(self._tz)
+            )
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=self._tz)
+            slots = await self._booking.find_slots(
+                self._ctx.business_id, self._service_id(args.get("service")), when
+            )
+            return {
+                "status": "ok",
+                "slots": [
+                    {
+                        "starts_at": slot.starts_at.isoformat(),
+                        "staff_name": slot.staff_name,
+                    }
+                    for slot in slots
+                ],
+            }
+
+        if name == BOOK:
+            contact_id = await self._ensure_contact(args.get("customer_name"))
+            starts_at = datetime.fromisoformat(args["starts_at"])
+            if starts_at.tzinfo is None:
+                starts_at = starts_at.replace(tzinfo=self._tz)
+            result = await self._booking.book(
+                self._ctx.business_id,
+                contact_id,
+                self._service_id(args.get("service")),
+                starts_at,
+                args.get("staff_id"),
+            )
+            if not result.ok:
+                return {"status": "unavailable", "message": result.reason}
+            return {
+                "status": "ok",
+                "appointment_id": result.appointment_id,
+                "starts_at": result.starts_at.isoformat() if result.starts_at else None,
+                "staff_name": result.staff_name,
+            }
+
+        if name == CANCEL:
+            if not self._ctx.contact_id:
+                return {
+                    "status": "not_found",
+                    "message": "Nu am găsit nicio programare pentru acest client.",
+                }
+            result = await self._booking.cancel(
+                self._ctx.business_id,
+                self._ctx.contact_id,
+                args.get("appointment_id"),
+            )
+            if not result.ok:
+                return {"status": "not_found", "message": result.reason}
+            return {"status": "ok"}
+
+        if name == ESCALATE:
+            self.escalated = True
+            self.escalation_reason = args.get("reason")
+            return {
+                "status": "ok",
+                "message": "Un coleg a fost notificat și va prelua conversația.",
+            }
+
+        return {"status": "error", "message": f"Unealtă necunoscută: {name}"}

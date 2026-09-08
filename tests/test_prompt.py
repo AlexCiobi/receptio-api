@@ -1,0 +1,108 @@
+"""Prompt construction guarantees.
+
+These cover the three defects carried over from demo-dentplus that would be
+expensive to discover in production: a leaked cache, leaked patient data, and
+channels disagreeing on facts.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.core.prompt import build_system_prompt
+from app.core.tools import SEARCH, build_tools
+from app.models.conversation import Channel
+from app.models.kb import Faq, KnowledgeBase, Policies, Service, StaffMember
+
+
+def make_kb(**overrides) -> KnowledgeBase:
+    base = dict(
+        business_id="biz-1",
+        name="Clinica Test",
+        phone="0721 000 000",
+        address="Str. Exemplu 1, București",
+        hours={"Luni-Vineri": "09:00-19:00", "Sâmbătă": "09:00-14:00"},
+        services=[Service(id="s1", name="Consultație", price_display="200 RON")],
+        staff=[StaffMember(id="d1", name="Dr. Popescu", role="medic primar")],
+        faqs=[Faq(question="Acceptați card?", answer="Da.")],
+        policies=Policies(cancellation="Cu 24h înainte."),
+        escalation_sla="revenim în 10-15 minute",
+    )
+    base.update(overrides)
+    return KnowledgeBase(**base)
+
+
+def test_stable_block_is_cached_and_volatile_block_is_not():
+    blocks = build_system_prompt(make_kb(), Channel.WHATSAPP)
+
+    assert len(blocks) == 2
+    assert blocks[0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in blocks[1]
+
+
+def test_current_time_is_outside_the_cached_prefix():
+    """The demo interpolated datetime.now() into the cached system string,
+    which invalidated the prompt cache on every single request."""
+    blocks = build_system_prompt(make_kb(), Channel.WHATSAPP)
+
+    assert "Data și ora curentă" in blocks[1]["text"]
+    assert "Data și ora curentă" not in blocks[0]["text"]
+
+
+def test_cached_prefix_is_byte_identical_across_calls():
+    first = build_system_prompt(make_kb(), Channel.WHATSAPP)[0]["text"]
+    second = build_system_prompt(make_kb(), Channel.WHATSAPP)[0]["text"]
+
+    assert first == second
+
+
+@pytest.mark.parametrize("channel", list(Channel))
+def test_every_channel_states_the_same_facts(channel: Channel):
+    """Channels may differ in style, never in content."""
+    text = build_system_prompt(make_kb(), channel)[0]["text"]
+
+    assert "Clinica Test" in text
+    assert "Consultație" in text
+    assert "200 RON" in text
+    assert "Cu 24h înainte." in text
+    assert "09:00-19:00" in text
+
+
+def test_voice_is_instructed_to_be_short_and_unformatted():
+    voice = build_system_prompt(make_kb(), Channel.VOICE)[0]["text"]
+    web = build_system_prompt(make_kb(), Channel.WEB)[0]["text"]
+
+    assert "telefon" in voice.lower()
+    assert voice != web
+
+
+def test_prompt_never_contains_other_customers():
+    """demo-dentplus rendered every existing booking -- patient names included --
+    into the system prompt of every conversation."""
+    kb = make_kb()
+    text = "\n".join(block["text"] for block in build_system_prompt(kb, Channel.WEB))
+
+    for leaked in ("programari", "pacient", "telefon: 07", "@gmail"):
+        assert leaked.lower() not in text.lower().replace(kb.phone.lower(), "")
+
+
+def test_missing_hours_are_not_invented():
+    text = build_system_prompt(make_kb(hours={}), Channel.WEB)[0]["text"]
+
+    assert "Nu inventa un program." in text
+
+
+def test_search_tool_is_offered_only_when_documents_exist():
+    without = {tool["name"] for tool in build_tools(make_kb(has_documents=False))}
+    with_docs = {tool["name"] for tool in build_tools(make_kb(has_documents=True))}
+
+    assert SEARCH not in without
+    assert SEARCH in with_docs
+
+
+def test_tool_order_is_deterministic():
+    """Tools render before the system prompt; a varying list breaks caching."""
+    first = [tool["name"] for tool in build_tools(make_kb(has_documents=True))]
+    second = [tool["name"] for tool in build_tools(make_kb(has_documents=True))]
+
+    assert first == second

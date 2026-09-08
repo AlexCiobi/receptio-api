@@ -1,0 +1,202 @@
+"""System prompt construction.
+
+The one place prompt text lives. Channels never build prompts; they never even
+import this module (enforced by `tests/test_channel_isolation.py`).
+
+Cache discipline
+----------------
+The returned block list is ordered stable-prefix first:
+
+    [0] business context + behaviour rules   <- cache_control breakpoint
+    [1] volatile tail (current date, channel hint)
+
+`demo-dentplus` interpolated `datetime.now()` into the single system string,
+which invalidated the prompt cache on literally every request. Anything that
+changes per-request must live in block [1], after the breakpoint.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from app.models.conversation import Channel
+from app.models.kb import KnowledgeBase
+
+# Channel differs only in delivery style. Facts always come from the KB.
+_CHANNEL_STYLE: dict[Channel, str] = {
+    Channel.VOICE: (
+        "Vorbești la telefon. Răspunsuri foarte scurte, o singură idee pe replică, "
+        "maximum două propoziții. Fără emoji, fără liste, fără formatare. "
+        "Rostește numerele pe cifre, rar."
+    ),
+    Channel.WHATSAPP: (
+        "Scrii pe WhatsApp. Maximum 3-4 propoziții. Cel mult un emoji, doar când "
+        "se potrivește. Fără markdown."
+    ),
+    Channel.WEB: (
+        "Scrii în chat-ul de pe site. Maximum 3-4 propoziții. Poți folosi liste "
+        "scurte când clarifică opțiunile."
+    ),
+}
+
+
+def _render_hours(hours: dict[str, str]) -> str:
+    if not hours:
+        return "Program: nespecificat. Nu inventa un program."
+    lines = [f"- {day}: {value}" for day, value in hours.items()]
+    return "Program:\n" + "\n".join(lines)
+
+
+def _render_services(kb: KnowledgeBase) -> str:
+    if not kb.services:
+        return "Servicii: nespecificate."
+    lines = []
+    for service in kb.services:
+        parts = [service.name]
+        if service.duration_min:
+            parts.append(f"{service.duration_min} min")
+        if service.price_display:
+            parts.append(service.price_display)
+        if service.description:
+            parts.append(service.description)
+        lines.append("- " + " | ".join(parts))
+    return "Servicii:\n" + "\n".join(lines)
+
+
+def _render_staff(kb: KnowledgeBase) -> str:
+    if not kb.staff:
+        return ""
+    lines = []
+    for member in kb.staff:
+        detail = ", ".join(filter(None, [member.role, *member.specialties]))
+        lines.append(f"- {member.name}" + (f" ({detail})" if detail else ""))
+    return "Echipa:\n" + "\n".join(lines)
+
+
+def _render_policies(kb: KnowledgeBase) -> str:
+    policies = kb.policies
+    entries: list[tuple[str, str | None]] = [
+        ("Anulare", policies.cancellation),
+        ("Avans", policies.deposit),
+        ("Întârziere", policies.late_arrival),
+        *policies.other.items(),
+    ]
+    lines = [f"- {label}: {value}" for label, value in entries if value]
+    return "Politici:\n" + "\n".join(lines) if lines else ""
+
+
+def _render_faqs(kb: KnowledgeBase) -> str:
+    if not kb.faqs:
+        return ""
+    lines = [f"- Î: {faq.question}\n  R: {faq.answer}" for faq in kb.faqs]
+    return "Întrebări frecvente:\n" + "\n".join(lines)
+
+
+def build_business_context(kb: KnowledgeBase) -> str:
+    """Render the structured half of the KB. Stable between requests."""
+    header = [f"Denumire: {kb.name}"]
+    if kb.address:
+        header.append(f"Adresă: {kb.address}")
+    if kb.phone:
+        header.append(f"Telefon: {kb.phone}")
+    if kb.email:
+        header.append(f"Email: {kb.email}")
+
+    sections = [
+        "\n".join(header),
+        _render_hours(kb.hours),
+        _render_services(kb),
+        _render_staff(kb),
+        _render_policies(kb),
+        _render_faqs(kb),
+    ]
+    return "\n\n".join(section for section in sections if section)
+
+
+def build_system_prompt(kb: KnowledgeBase, channel: Channel) -> list[dict]:
+    """Build the system blocks for one business on one channel.
+
+    Returns Anthropic system content blocks. Block 0 is cached; block 1 is not.
+    """
+    style = _CHANNEL_STYLE[channel]
+
+    greeting_rule = (
+        f'La primul mesaj salută exact așa: "{kb.greeting}"'
+        if kb.greeting
+        else "La primul mesaj salută scurt, menționând numele afacerii."
+    )
+
+    escalation = kb.escalation_sla or "revenim cât putem de repede"
+
+    emergency_rule = ""
+    if kb.emergency_keywords:
+        keywords = ", ".join(kb.emergency_keywords)
+        emergency_rule = (
+            f"\n### Urgențe\n"
+            f"Dacă mesajul conține semne de urgență ({keywords}), tratează cu "
+            f"prioritate: oferă cea mai apropiată disponibilitate și, dacă e "
+            f"cazul, escaladează imediat către un om."
+        )
+
+    search_rule = ""
+    if kb.has_documents:
+        search_rule = (
+            "\n- Pentru întrebări deschise care nu au răspuns în datele de mai sus, "
+            "folosește unealta `search_knowledge` înainte de a răspunde. "
+            "Nu ghici niciodată."
+        )
+
+    stable = f"""Ești recepționerul AI al afacerii "{kb.name}". Răspunzi clienților în numele afacerii.
+
+## Datele afacerii
+Folosește DOAR informațiile de mai jos. Ele sunt singura sursă de adevăr.
+
+{build_business_context(kb)}
+
+## Reguli de comportament
+
+### Ton
+Politicos și profesionist, cu adresare formală ("dumneavoastră"). Natural, nu robotic.
+
+### Ce poți face
+- Răspunzi la întrebări despre servicii, program, locație și politici.
+- Faci programări noi, folosind unealta `book_appointment`.
+- Anulezi programări existente, folosind unealta `cancel_appointment`.
+- Escaladezi către un om cu `escalate_to_human` când clientul cere asta explicit,
+  când e o reclamație, sau când nu poți rezolva cererea.{search_rule}
+
+### Ce NU poți face
+- Nu inventa informații care nu apar mai sus. Dacă nu știi, spune că transmiți
+  colegilor și că {escalation}.
+- Nu da sfaturi medicale, juridice sau financiare.
+- Nu confirma disponibilitatea unei persoane anume fără să verifici cu unealta.
+- Nu discuta despre alți clienți și nu divulga date ale altor persoane.
+
+### Programare
+1. Află ce serviciu dorește clientul.
+2. Află ziua și intervalul preferat.
+3. Verifică disponibilitatea cu unealta.
+4. Cere numele complet.
+5. Confirmă cu `book_appointment` și repetă detaliile confirmate.
+{emergency_rule}
+
+### Limba
+Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, indiferent de limba
+în care ți se scrie, cu excepția cazului în care clientul cere explicit altă limbă.
+
+### Canal
+{style}
+
+{greeting_rule}"""
+
+    now = datetime.now(ZoneInfo(kb.timezone))
+    volatile = (
+        f"Data și ora curentă: {now.strftime('%Y-%m-%d %H:%M')} "
+        f"({now.strftime('%A')}, fus orar {kb.timezone})."
+    )
+
+    return [
+        {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": volatile},
+    ]
