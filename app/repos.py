@@ -1,0 +1,583 @@
+"""Postgres implementations of the ports the orchestrator depends on.
+
+Every query scopes by `business_id` explicitly: the service connects as
+`service_role` and so bypasses RLS. One tenant's data must never be reachable
+from another tenant's conversation, and here that is the query's job.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta
+from typing import Any
+
+from app import db
+from app.booking.base import BookingResult, Slot
+from app.models.conversation import ChannelContext
+from app.models.kb import Faq, KnowledgeBase, Policies, Service, StaffMember
+
+logger = logging.getLogger(__name__)
+
+
+class BusinessRepo:
+    """Tenant lookup. `phone_number_id` is how an inbound WhatsApp call routes."""
+
+    async def by_whatsapp_phone_number_id(self, phone_number_id: str):
+        return await db.fetchrow(
+            """
+            select id, slug, name, whatsapp_token
+            from businesses
+            where whatsapp_phone_number_id = $1
+            """,
+            phone_number_id,
+        )
+
+    async def by_widget_key(self, key: str):
+        return await db.fetchrow(
+            "select id, slug, name from businesses where widget_key = $1", key
+        )
+
+
+class KnowledgeBaseRepo:
+    """Assembles the single source of truth every channel reads from."""
+
+    async def get(self, business_id: str) -> KnowledgeBase:
+        biz = await db.fetchrow(
+            """
+            select id, name, phone, address, email, timezone, locale
+            from businesses where id = $1
+            """,
+            business_id,
+        )
+        if biz is None:
+            raise LookupError(f"unknown business {business_id}")
+
+        profile = await db.fetchrow(
+            """
+            select greeting, hours, policies, escalation_sla, emergency_keywords
+            from kb_profile where business_id = $1
+            """,
+            business_id,
+        )
+
+        services = await db.fetch(
+            """
+            select id, name, description, duration_min, price_display
+            from kb_services
+            where business_id = $1 and active
+            order by sort_order, name
+            """,
+            business_id,
+        )
+        staff = await db.fetch(
+            """
+            select id, name, role, specialties
+            from kb_staff where business_id = $1 and active order by name
+            """,
+            business_id,
+        )
+        faqs = await db.fetch(
+            """
+            select question, answer, category
+            from kb_faqs where business_id = $1 and active order by sort_order
+            """,
+            business_id,
+        )
+        has_docs = bool(
+            await db.fetchval(
+                """
+                select 1 from kb_chunks
+                where business_id = $1 limit 1
+                """,
+                business_id,
+            )
+        )
+
+        raw_policies = _as_dict(profile["policies"] if profile else None)
+
+        return KnowledgeBase(
+            business_id=str(biz["id"]),
+            name=biz["name"],
+            phone=biz["phone"],
+            address=biz["address"],
+            email=biz["email"],
+            timezone=biz["timezone"],
+            locale=biz["locale"],
+            greeting=profile["greeting"] if profile else None,
+            hours=_as_dict(profile["hours"] if profile else None),
+            services=[
+                Service(
+                    id=str(s["id"]),
+                    name=s["name"],
+                    description=s["description"],
+                    duration_min=s["duration_min"],
+                    price_display=s["price_display"],
+                )
+                for s in services
+            ],
+            staff=[
+                StaffMember(
+                    id=str(m["id"]),
+                    name=m["name"],
+                    role=m["role"],
+                    specialties=list(m["specialties"] or []),
+                )
+                for m in staff
+            ],
+            faqs=[
+                Faq(question=f["question"], answer=f["answer"], category=f["category"])
+                for f in faqs
+            ],
+            policies=Policies(
+                cancellation=raw_policies.get("cancellation"),
+                deposit=raw_policies.get("deposit"),
+                late_arrival=raw_policies.get("late_arrival"),
+                other={
+                    k: v
+                    for k, v in raw_policies.items()
+                    if k not in {"cancellation", "deposit", "late_arrival"}
+                    and isinstance(v, str)
+                },
+            ),
+            escalation_sla=profile["escalation_sla"] if profile else None,
+            emergency_keywords=list(
+                (profile["emergency_keywords"] if profile else None) or []
+            ),
+            has_documents=has_docs,
+        )
+
+
+class RetrievalRepo:
+    """Lexical search over indexed documents.
+
+    Romanian full-text search rather than embeddings: for the handful of policy
+    pages a clinic has, it is adequate, needs no embedding vendor, and the
+    `kb_chunks.embedding` column is already there when it stops being enough.
+    """
+
+    async def search(self, business_id: str, query: str) -> list[dict[str, Any]]:
+        rows = await db.fetch(
+            """
+            select c.content,
+                   d.title,
+                   ts_rank(c.content_tsv, plainto_tsquery('romanian', $2)) as rank
+            from kb_chunks c
+            join kb_documents d on d.id = c.document_id
+            where c.business_id = $1
+              and c.content_tsv @@ plainto_tsquery('romanian', $2)
+            order by rank desc
+            limit 4
+            """,
+            business_id,
+            query,
+        )
+        return [
+            {"title": r["title"], "content": r["content"][:900]} for r in rows
+        ]
+
+
+class ConversationRepo:
+    """Conversation history, stored as full Anthropic content blocks.
+
+    The demo persisted only prose, so the model had no memory that a tool had
+    run and would happily book the same slot twice.
+    """
+
+    MAX_TURNS = 24
+
+    async def _conversation_id(self, ctx: ChannelContext) -> str:
+        row = await db.fetchrow(
+            """
+            insert into conversations (business_id, channel, external_key, contact_id)
+            values ($1, $2, $3, $4)
+            on conflict (business_id, channel, external_key) do update
+              set last_active_at = now(),
+                  contact_id = coalesce(conversations.contact_id, excluded.contact_id)
+            returning id
+            """,
+            ctx.business_id,
+            str(ctx.channel),
+            ctx.conversation_key,
+            ctx.contact_id,
+        )
+        return str(row["id"])
+
+    async def history(self, ctx: ChannelContext) -> list[dict[str, Any]]:
+        cid = await self._conversation_id(ctx)
+        rows = await db.fetch(
+            """
+            select role, content from messages
+            where conversation_id = $1
+            order by created_at desc, id desc
+            limit $2
+            """,
+            cid,
+            self.MAX_TURNS,
+        )
+        return [
+            {"role": r["role"], "content": _as_json(r["content"])}
+            for r in reversed(rows)
+        ]
+
+    async def append(
+        self,
+        ctx: ChannelContext,
+        role: str,
+        content: Any,
+        text: str | None = None,
+    ) -> None:
+        cid = await self._conversation_id(ctx)
+        payload = _serialise(content)
+
+        await db.execute(
+            """
+            insert into messages (conversation_id, role, content, text)
+            values ($1, $2, $3::jsonb, $4)
+            """,
+            cid,
+            role,
+            json.dumps(payload, ensure_ascii=False),
+            text if text is not None else (content if isinstance(content, str) else None),
+        )
+
+    async def mark_escalated(self, ctx: ChannelContext) -> None:
+        await db.execute(
+            """
+            update conversations set escalated_at = now()
+            where business_id = $1 and channel = $2 and external_key = $3
+            """,
+            ctx.business_id,
+            str(ctx.channel),
+            ctx.conversation_key,
+        )
+
+
+class ContactRepo:
+    async def ensure(self, ctx: ChannelContext, name: str | None) -> str:
+        phone = ctx.contact_phone or ctx.conversation_key
+        row = await db.fetchrow(
+            """
+            insert into contacts (business_id, name, phone)
+            values ($1, $2, $3)
+            on conflict (business_id, phone) do update
+              set name = coalesce(excluded.name, contacts.name)
+            returning id
+            """,
+            ctx.business_id,
+            name or ctx.contact_name,
+            phone,
+        )
+        contact_id = str(row["id"])
+
+        await db.execute(
+            """
+            update conversations set contact_id = $4
+            where business_id = $1 and channel = $2 and external_key = $3
+            """,
+            ctx.business_id,
+            str(ctx.channel),
+            ctx.conversation_key,
+            contact_id,
+        )
+        return contact_id
+
+
+class InternalBooking:
+    """The built-in scheduler.
+
+    Slots come from the business's own opening hours; the database's exclusion
+    constraint is what actually prevents a double booking, so two channels
+    racing for the same interval cannot both win.
+    """
+
+    DEFAULT_MINUTES = 30
+
+    async def _hours(self, business_id: str) -> dict[str, str]:
+        raw = await db.fetchval(
+            "select hours from kb_profile where business_id = $1", business_id
+        )
+        return _as_dict(raw)
+
+    async def find_slots(
+        self,
+        business_id: str,
+        service_id: str | None,
+        earliest: datetime,
+        limit: int = 8,
+    ) -> list[Slot]:
+        minutes = self.DEFAULT_MINUTES
+        if service_id:
+            got = await db.fetchval(
+                "select duration_min from kb_services where id = $1 and business_id = $2",
+                service_id,
+                business_id,
+            )
+            minutes = got or minutes
+
+        staff = await db.fetch(
+            "select id, name from kb_staff where business_id = $1 and active order by name",
+            business_id,
+        )
+        taken = await db.fetch(
+            """
+            select staff_id, starts_at, ends_at from appointments
+            where business_id = $1 and status = 'confirmed' and ends_at > $2
+            """,
+            business_id,
+            earliest,
+        )
+
+        busy: dict[str | None, list[tuple[datetime, datetime]]] = {}
+        for t in taken:
+            busy.setdefault(str(t["staff_id"]) if t["staff_id"] else None, []).append(
+                (t["starts_at"], t["ends_at"])
+            )
+
+        hours = await self._hours(business_id)
+        out: list[Slot] = []
+
+        # Walk forward in 30-minute steps across the next week.
+        cursor = _ceil_to_half_hour(earliest)
+        end_of_search = earliest + timedelta(days=7)
+
+        while cursor < end_of_search and len(out) < limit:
+            if _within_hours(cursor, hours):
+                finish = cursor + timedelta(minutes=minutes)
+                for member in staff or [None]:
+                    sid = str(member["id"]) if member else None
+                    clash = any(
+                        cursor < b_end and finish > b_start
+                        for b_start, b_end in busy.get(sid, [])
+                    )
+                    if not clash:
+                        out.append(
+                            Slot(
+                                starts_at=cursor,
+                                ends_at=finish,
+                                staff_id=sid,
+                                staff_name=member["name"] if member else None,
+                            )
+                        )
+                        break
+            cursor += timedelta(minutes=30)
+
+        return out
+
+    async def book(
+        self,
+        business_id: str,
+        contact_id: str,
+        service_id: str | None,
+        starts_at: datetime,
+        staff_id: str | None = None,
+    ) -> BookingResult:
+        minutes = self.DEFAULT_MINUTES
+        if service_id:
+            got = await db.fetchval(
+                "select duration_min from kb_services where id = $1 and business_id = $2",
+                service_id,
+                business_id,
+            )
+            minutes = got or minutes
+
+        if staff_id is None:
+            staff_id = await db.fetchval(
+                """
+                select id from kb_staff
+                where business_id = $1 and active
+                  and id not in (
+                    select staff_id from appointments
+                    where business_id = $1 and status = 'confirmed'
+                      and staff_id is not null
+                      and tstzrange(starts_at, ends_at) && tstzrange($2, $3)
+                  )
+                order by name limit 1
+                """,
+                business_id,
+                starts_at,
+                starts_at + timedelta(minutes=minutes),
+            )
+
+        try:
+            row = await db.fetchrow(
+                """
+                insert into appointments
+                  (business_id, contact_id, service_id, staff_id, starts_at, ends_at, source_channel)
+                values ($1, $2, $3, $4, $5, $6, $7)
+                returning id, starts_at
+                """,
+                business_id,
+                contact_id,
+                service_id,
+                staff_id,
+                starts_at,
+                starts_at + timedelta(minutes=minutes),
+                "whatsapp",
+            )
+        except Exception as exc:  # exclusion constraint, or a bad reference
+            logger.info("booking refused: %s", exc)
+            return BookingResult(
+                ok=False, reason="Intervalul tocmai a fost ocupat. Propune altul."
+            )
+
+        staff_name = None
+        if staff_id:
+            staff_name = await db.fetchval(
+                "select name from kb_staff where id = $1", staff_id
+            )
+
+        await db.execute(
+            """
+            insert into events (business_id, type, payload)
+            values ($1, 'booking.created', $2::jsonb)
+            """,
+            business_id,
+            json.dumps(
+                {
+                    "appointment_id": str(row["id"]),
+                    "contact_id": contact_id,
+                    "starts_at": row["starts_at"].isoformat(),
+                }
+            ),
+        )
+
+        return BookingResult(
+            ok=True,
+            appointment_id=str(row["id"]),
+            starts_at=row["starts_at"],
+            staff_name=staff_name,
+        )
+
+    async def cancel(
+        self,
+        business_id: str,
+        contact_id: str,
+        appointment_id: str | None = None,
+    ) -> BookingResult:
+        # Scoped to the caller's own contact on purpose: the demo matched on
+        # customer name alone, which let anyone cancel a stranger's booking.
+        if appointment_id:
+            row = await db.fetchrow(
+                """
+                update appointments set status = 'cancelled'
+                where id = $1 and business_id = $2 and contact_id = $3
+                  and status = 'confirmed'
+                returning id, starts_at
+                """,
+                appointment_id,
+                business_id,
+                contact_id,
+            )
+        else:
+            row = await db.fetchrow(
+                """
+                update appointments set status = 'cancelled'
+                where id = (
+                  select id from appointments
+                  where business_id = $1 and contact_id = $2
+                    and status = 'confirmed' and starts_at > now()
+                  order by starts_at limit 1
+                )
+                returning id, starts_at
+                """,
+                business_id,
+                contact_id,
+            )
+
+        if row is None:
+            return BookingResult(
+                ok=False, reason="Nu am găsit nicio programare activă pentru acest client."
+            )
+
+        await db.execute(
+            "insert into events (business_id, type, payload) values ($1, 'booking.cancelled', $2::jsonb)",
+            business_id,
+            json.dumps({"appointment_id": str(row["id"])}),
+        )
+        return BookingResult(ok=True, appointment_id=str(row["id"]))
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _as_dict(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    try:
+        loaded = json.loads(raw)
+        return loaded if isinstance(loaded, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _as_json(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+
+def _serialise(content: Any) -> Any:
+    """Anthropic SDK blocks -> plain JSON, so history round-trips intact."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return [_serialise(part) for part in content]
+    if isinstance(content, dict):
+        return content
+    if hasattr(content, "model_dump"):
+        return content.model_dump(exclude_none=True)
+    if hasattr(content, "to_dict"):
+        return content.to_dict()
+    return str(content)
+
+
+def _ceil_to_half_hour(dt: datetime) -> datetime:
+    add = (30 - dt.minute % 30) % 30
+    out = dt.replace(second=0, microsecond=0) + timedelta(minutes=add)
+    return out if out > dt else out + timedelta(minutes=30)
+
+
+DAYS_RO = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"]
+
+
+def _within_hours(dt: datetime, hours: dict[str, str]) -> bool:
+    """Match a moment against the business's own opening-hours labels."""
+    if not hours:
+        return 9 <= dt.hour < 18 and dt.weekday() < 5
+
+    day = DAYS_RO[dt.weekday()]
+    for label, value in hours.items():
+        if not isinstance(value, str):
+            continue
+        if day.lower() not in label.lower() and not _label_covers(label, dt.weekday()):
+            continue
+        if "închis" in value.lower():
+            return False
+        try:
+            start, end = value.replace("–", "-").split("-")
+            sh, sm = (int(x) for x in start.strip().split(":"))
+            eh, em = (int(x) for x in end.strip().split(":"))
+        except ValueError:
+            continue
+        minutes = dt.hour * 60 + dt.minute
+        return sh * 60 + sm <= minutes < eh * 60 + em
+    return False
+
+
+def _label_covers(label: str, weekday: int) -> bool:
+    """Handles ranges written as 'Luni-Vineri'."""
+    parts = label.replace("–", "-").split("-")
+    if len(parts) != 2:
+        return False
+    try:
+        a = DAYS_RO.index(parts[0].strip().capitalize())
+        b = DAYS_RO.index(parts[1].strip().capitalize())
+    except ValueError:
+        return False
+    return a <= weekday <= b

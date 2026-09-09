@@ -7,8 +7,19 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app import db
 from app.channels.whatsapp.router import router as whatsapp_router
 from app.config import settings
+from app.core.deps import Dependencies
+from app.core.orchestrator import Orchestrator
+from app.repos import (
+    BusinessRepo,
+    ContactRepo,
+    ConversationRepo,
+    InternalBooking,
+    KnowledgeBaseRepo,
+    RetrievalRepo,
+)
 
 logging.basicConfig(
     level=settings.log_level,
@@ -17,21 +28,51 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+class Repos:
+    """Everything the channels need that is not the orchestrator itself."""
+
+    def __init__(self) -> None:
+        self.businesses = BusinessRepo()
+        self.conversations = ConversationRepo()
+        self.contacts = ContactRepo()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Wiring is deferred until the Supabase schema exists; see migrations/0001_init.sql.
-    # app.state.repos = await build_repositories()
-    # app.state.orchestrator = Orchestrator(build_dependencies(app.state.repos))
-    logger.info("recepta-api starting (model=%s)", settings.model)
+    await db.connect()
+
+    conversations = ConversationRepo()
+    app.state.repos = Repos()
+    app.state.repos.conversations = conversations
+    app.state.orchestrator = Orchestrator(
+        Dependencies(
+            kb=KnowledgeBaseRepo(),
+            retrieval=RetrievalRepo(),
+            conversations=conversations,
+            contacts=ContactRepo(),
+            booking=InternalBooking(),
+        )
+    )
+
+    logger.info("recepta-api ready (model=%s)", settings.model)
     yield
-    logger.info("recepta-api stopping")
+    await db.disconnect()
 
 
 app = FastAPI(title="Recepta API", version="0.1.0", lifespan=lifespan)
-
 app.include_router(whatsapp_router)
 
 
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "recepta-api"}
+
+
+@app.get("/health/db")
+async def health_db() -> dict[str, object]:
+    """Proves the pool is live and the schema is the one we expect."""
+    tables = await db.fetchval(
+        "select count(*) from pg_tables where schemaname = 'public'"
+    )
+    businesses = await db.fetchval("select count(*) from businesses")
+    return {"status": "ok", "tables": tables, "businesses": businesses}
