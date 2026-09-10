@@ -7,8 +7,10 @@ from another tenant's conversation, and here that is the query's job.
 
 from __future__ import annotations
 
+import asyncpg
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -283,6 +285,11 @@ class ContactRepo:
         return contact_id
 
 
+_UUID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
+)
+
+
 class InternalBooking:
     """The built-in scheduler.
 
@@ -292,6 +299,27 @@ class InternalBooking:
     """
 
     DEFAULT_MINUTES = 30
+
+    async def _staff_id(self, business_id: str, ref: str | None) -> str | None:
+        """Accept either an id or a name.
+
+        The model sees staff by name in the slot list, so it passes a name back
+        far more often than an id. Rejecting that as a bad UUID made every
+        booking fail.
+        """
+        if not ref:
+            return None
+        if _UUID.match(ref):
+            return ref
+        return await db.fetchval(
+            """
+            select id from kb_staff
+            where business_id = $1 and active and name ilike $2
+            order by name limit 1
+            """,
+            business_id,
+            f"%{ref.strip()}%",
+        )
 
     async def _hours(self, business_id: str) -> dict[str, str]:
         raw = await db.fetchval(
@@ -381,6 +409,8 @@ class InternalBooking:
             )
             minutes = got or minutes
 
+        staff_id = await self._staff_id(business_id, staff_id)
+
         if staff_id is None:
             staff_id = await db.fetchval(
                 """
@@ -415,10 +445,18 @@ class InternalBooking:
                 starts_at + timedelta(minutes=minutes),
                 "whatsapp",
             )
-        except Exception as exc:  # exclusion constraint, or a bad reference
-            logger.info("booking refused: %s", exc)
+        except asyncpg.exceptions.ExclusionViolationError:
             return BookingResult(
                 ok=False, reason="Intervalul tocmai a fost ocupat. Propune altul."
+            )
+        except Exception as exc:
+            # Anything else is our bug, not a busy calendar. Saying "just taken"
+            # here sent the agent hunting for other slots that also failed, and
+            # then escalating to a human for no reason.
+            logger.exception("booking failed")
+            return BookingResult(
+                ok=False,
+                reason="Nu am putut finaliza programarea. Transmite unui coleg.",
             )
 
         staff_name = None
