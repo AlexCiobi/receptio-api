@@ -8,6 +8,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app import db
 from app.channels.voice.router import router as voice_router
@@ -78,6 +79,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Recepta API", version="0.1.0", lifespan=lifespan)
+
+# The widget is meant to be embedded on any client's website, so the browser
+# preflights its POST and any origin has to be allowed. That is not a hole: the
+# request carries a `widget_key`, which is what decides whose knowledge base
+# answers, and a key belongs to one business. Credentials are off, so no cookie
+# of ours ever rides along with a third-party page's request.
+#
+# The webhooks are called server to server and never preflight; they authenticate
+# on their own, by HMAC for WhatsApp and by shared secret for Vapi.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["content-type"],
+    max_age=86400,
+)
+
 app.include_router(whatsapp_router)
 app.include_router(voice_router)
 app.include_router(web_router)
