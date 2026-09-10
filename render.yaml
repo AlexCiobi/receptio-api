@@ -1,0 +1,31 @@
+# Render blueprint, as a no-cost fallback to Railway.
+#
+# Note the trade-off before using the free plan for anything real: a free
+# service sleeps after 15 minutes of inactivity and takes the better part of a
+# minute to wake. WhatsApp tolerates that; a phone call does not — Vapi will
+# have hung up long before the container is listening.
+services:
+  - type: web
+    name: recepta-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: VAPI_API_KEY
+        sync: false
+      - key: VAPI_SECRET
+        sync: false
+      - key: PUBLIC_URL
+        sync: false

@@ -111,3 +111,29 @@ From `demo-dentplus`, each now covered by schema constraints or tests:
 | In-memory sessions, broken with >1 worker | Postgres-backed conversation store |
 | Blocking `httpx`/`anthropic` calls inside `async def` | async clients throughout |
 | No overlap check — two channels could double-book one slot | `appointments_no_overlap` GiST exclusion constraint |
+
+## Publicare
+
+Imaginea din `Dockerfile` rulează pe orice gazdă care acceptă Docker. Serviciul
+trebuie să fie unul de lungă durată, nu serverless: pe lângă webhook-uri, ține un
+worker care procesează coada de evenimente (`app/events/bus.py`), iar
+reamintirile depind de el.
+
+Variabile obligatorii: `ANTHROPIC_API_KEY`, `DATABASE_URL`,
+`SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_URL`. Pentru canale, în plus:
+`WHATSAPP_VERIFY_TOKEN` și `WHATSAPP_APP_SECRET`, respectiv `VAPI_API_KEY` și
+`VAPI_SECRET`. `PUBLIC_URL` trebuie să fie adresa publică — Vapi sună înapoi la
+ea pentru unelte și pentru raportul de final de apel.
+
+`DATABASE_URL` folosește pooler-ul Supabase pe portul 6543, care nu suportă
+statement-uri pregătite; de aceea pool-ul pornește cu `statement_cache_size=0`.
+
+Verificare după publicare:
+
+```
+curl https://<adresa>/health      # {"status":"ok","service":"recepta-api"}
+curl https://<adresa>/health/db   # numără tabelele; dovedește că baza răspunde
+```
+
+Apoi în Vercel: `NEXT_PUBLIC_API_URL=https://<adresa>`, altfel dashboard-ul nu
+oferă codul de chat, pentru că nu are de unde să-l încarce.
