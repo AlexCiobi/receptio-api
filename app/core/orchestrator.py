@@ -54,7 +54,7 @@ class Orchestrator:
             kb=kb,
             booking=self._deps.booking,
             search=self._deps.retrieval.search,
-            ensure_contact=lambda name: self._deps.contacts.ensure(ctx, name),
+            ensure_contact=lambda name, phone: self._deps.contacts.ensure(ctx, name, phone),
         )
 
         messages: list[dict[str, Any]] = list(history)

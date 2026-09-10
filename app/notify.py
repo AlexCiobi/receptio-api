@@ -81,6 +81,11 @@ async def reach(business_id: str, contact_id: str, text: str, subject: str = "")
     )
     if row is None:
         return False
+    if not row["phone"] and not row["email"]:
+        # A website visitor who never left a number. Saying so is more useful
+        # than a silent False three layers down.
+        logger.info("contact %s has no way to be reached", contact_id)
+        return False
 
     if row["phone"] and await send_whatsapp(business_id, row["phone"], text):
         return True

@@ -265,21 +265,61 @@ class ConversationRepo:
         )
 
 
+#: A phone number as a person would type it, in any of the shapes Romanians use.
+#: Deliberately loose — this decides which column a value goes in, not whether a
+#: message will be delivered.
+_PHONE = re.compile(r"^[+0-9][0-9 ().-]{5,}$")
+
+
+def _as_phone(value: str | None) -> str | None:
+    if value and _PHONE.match(value.strip()):
+        return value.strip()
+    return None
+
+
 class ContactRepo:
-    async def ensure(self, ctx: ChannelContext, name: str | None) -> str:
-        phone = ctx.contact_phone or ctx.conversation_key
-        row = await db.fetchrow(
-            """
-            insert into contacts (business_id, name, phone)
-            values ($1, $2, $3)
-            on conflict (business_id, phone) do update
-              set name = coalesce(excluded.name, contacts.name)
-            returning id
-            """,
-            ctx.business_id,
-            name or ctx.contact_name,
-            phone,
-        )
+    async def ensure(
+        self, ctx: ChannelContext, name: str | None, phone: str | None = None
+    ) -> str:
+        """Find or create the person we are talking to.
+
+        Identity and reachability are separate. On WhatsApp and voice the channel
+        knows the number, so both are the same value. On the website it knows
+        only a session id, which is enough to recognise someone across a
+        conversation and useless for sending them anything — so it goes in
+        `channel_key`, and `phone` stays empty until they give us one.
+        """
+        number = _as_phone(phone) or _as_phone(ctx.contact_phone)
+        channel_key = None if number else ctx.conversation_key
+
+        if number:
+            row = await db.fetchrow(
+                """
+                insert into contacts (business_id, name, phone, channel_key)
+                values ($1, $2, $3, $4)
+                on conflict (business_id, phone) do update
+                  set name = coalesce(excluded.name, contacts.name),
+                      channel_key = coalesce(contacts.channel_key, excluded.channel_key)
+                returning id
+                """,
+                ctx.business_id,
+                name or ctx.contact_name,
+                number,
+                ctx.conversation_key,
+            )
+        else:
+            row = await db.fetchrow(
+                """
+                insert into contacts (business_id, name, channel_key)
+                values ($1, $2, $3)
+                on conflict (business_id, channel_key) do update
+                  set name = coalesce(excluded.name, contacts.name)
+                returning id
+                """,
+                ctx.business_id,
+                name or ctx.contact_name,
+                channel_key,
+            )
         contact_id = str(row["id"])
 
         await db.execute(
@@ -447,6 +487,7 @@ class InternalBooking:
         service_id: str | None,
         starts_at: datetime,
         staff_id: str | None = None,
+        source_channel: str = "manual",
     ) -> BookingResult:
         minutes = self.DEFAULT_MINUTES
         if service_id:
@@ -491,7 +532,7 @@ class InternalBooking:
                 staff_id,
                 starts_at,
                 starts_at + timedelta(minutes=minutes),
-                "whatsapp",
+                source_channel,
             )
         except asyncpg.exceptions.ExclusionViolationError:
             return BookingResult(

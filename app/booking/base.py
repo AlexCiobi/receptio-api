@@ -49,8 +49,14 @@ class BookingAdapter(Protocol):
         service_id: str | None,
         starts_at: datetime,
         staff_id: str | None = None,
+        source_channel: str = "manual",
     ) -> BookingResult:
-        """Reserve a slot. Must be atomic against double-booking."""
+        """Reserve a slot. Must be atomic against double-booking.
+
+        `source_channel` is recorded, not acted on: the dashboard needs to know
+        whether a booking came from a phone call, a WhatsApp message or the
+        website, and the adapter is the only place that knows how to write it.
+        """
         ...
 
     async def cancel(

@@ -92,6 +92,14 @@ def build_tools(kb: KnowledgeBase) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Membrul echipei, dacă a fost cerut explicit.",
                     },
+                    "customer_phone": {
+                        "type": "string",
+                        "description": (
+                            "Numărul de telefon al clientului. Obligatoriu în chatul "
+                            "de pe site, unde nu îl știm din altă parte; pe telefon "
+                            "și pe WhatsApp îl avem deja și poate rămâne gol."
+                        ),
+                    },
                 },
                 "required": ["starts_at", "service", "customer_name"],
                 "additionalProperties": False,
@@ -176,7 +184,7 @@ class ToolDispatcher:
         kb: KnowledgeBase,
         booking: BookingAdapter,
         search: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
-        ensure_contact: Callable[[str | None], Awaitable[str]],
+        ensure_contact: Callable[[str | None, str | None], Awaitable[str]],
     ) -> None:
         self._ctx = ctx
         self._kb = kb
@@ -249,7 +257,9 @@ class ToolDispatcher:
             }
 
         if name == BOOK:
-            contact_id = await self._ensure_contact(args.get("customer_name"))
+            contact_id = await self._ensure_contact(
+                args.get("customer_name"), args.get("customer_phone")
+            )
             starts_at = datetime.fromisoformat(args["starts_at"])
             if starts_at.tzinfo is None:
                 starts_at = starts_at.replace(tzinfo=self._tz)
@@ -259,6 +269,7 @@ class ToolDispatcher:
                 self._service_id(args.get("service")),
                 starts_at,
                 args.get("staff_id"),
+                str(self._ctx.channel),
             )
             if not result.ok:
                 return {"status": "unavailable", "message": result.reason}

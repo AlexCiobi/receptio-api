@@ -119,6 +119,7 @@ class GoogleCalendarBooking:
         service_id: str | None,
         starts_at: datetime,
         staff_id: str | None = None,
+        source_channel: str = "manual",
     ) -> BookingResult:
         creds = await self._credentials(business_id)
         token = await self._access_token(creds["google_refresh_token"])
@@ -167,7 +168,7 @@ class GoogleCalendarBooking:
             insert into appointments
               (business_id, contact_id, service_id, starts_at, ends_at,
                source_channel, external_ref)
-            values ($1, $2, $3, $4, $5, 'whatsapp', $6)
+            values ($1, $2, $3, $4, $5, $7, $6)
             returning id
             """,
             business_id,
@@ -176,6 +177,7 @@ class GoogleCalendarBooking:
             starts_at,
             starts_at + timedelta(minutes=minutes),
             event.get("id"),
+            source_channel,
         )
 
         return BookingResult(

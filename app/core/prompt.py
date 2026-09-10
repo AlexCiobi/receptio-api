@@ -36,7 +36,14 @@ _CHANNEL_STYLE: dict[Channel, str] = {
     ),
     Channel.WEB: (
         "Scrii în chat-ul de pe site. Maximum 3-4 propoziții. Poți folosi liste "
-        "scurte când clarifică opțiunile."
+        "scurte când clarifică opțiunile. "
+        # On the phone and on WhatsApp the number arrives with the message. Here
+        # there is nothing but a browser session, so a booking made without
+        # asking leaves the business unable to reach the person it just promised
+        # a time to.
+        "Aici nu știm numărul de telefon al clientului, spre deosebire de "
+        "telefon și WhatsApp. Cere-l înainte de a confirma o programare și "
+        "trimite-l ca `customer_phone`."
     ),
 }
 
