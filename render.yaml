@@ -1,13 +1,18 @@
-# Render blueprint, as a no-cost fallback to Railway.
+# Render blueprint.
 #
 # Note the trade-off before using the free plan for anything real: a free
 # service sleeps after 15 minutes of inactivity and takes the better part of a
 # minute to wake. WhatsApp tolerates that; a phone call does not — Vapi will
 # have hung up long before the container is listening.
+#
+# Frankfurt because the database is in eu-central-1: every query in a
+# conversation pays the round trip, and a booking makes several.
 services:
   - type: web
     name: recepta-api
     runtime: docker
+    plan: free
+    region: frankfurt
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     envVars:
@@ -29,3 +34,5 @@ services:
         sync: false
       - key: PUBLIC_URL
         sync: false
+      - key: LOG_LEVEL
+        value: INFO
