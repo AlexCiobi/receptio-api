@@ -74,3 +74,17 @@ def test_no_cookies_ride_along(client: TestClient) -> None:
     )
 
     assert "access-control-allow-credentials" not in response.headers
+
+
+def test_embed_script_reads_the_attribute_the_dashboard_writes(client: TestClient) -> None:
+    """The snippet and the script have to agree on the attribute name.
+
+    They did not: Integrări printed `data-recepta-key` and the script read
+    `data-key`, so every client would have pasted a tag that logged an error and
+    did nothing. Nothing catches that except loading the page in a browser — or
+    this.
+    """
+    source = client.get("/widget/embed.js").text
+
+    assert "data-recepta-key" in source
+    assert "__BASE__" not in source, "the host placeholder was not substituted"

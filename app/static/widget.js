@@ -1,7 +1,11 @@
 (function () {
   var s = document.currentScript;
-  var key = s && s.getAttribute('data-key');
-  if (!key) return console.error('[Recepta] lipseste data-key');
+  // `data-recepta-key` is the documented name, and the one the dashboard hands
+  // out; it is namespaced because this tag lands on someone else's page next to
+  // scripts we have never seen. `data-key` is accepted too — it is what the
+  // first version read, and a client who already pasted that should not break.
+  var key = s && (s.getAttribute('data-recepta-key') || s.getAttribute('data-key'));
+  if (!key) return console.error('[Recepta] lipseste data-recepta-key');
   var BASE = '__BASE__';
   var sid = localStorage.getItem('recepta_sid');
   if (!sid) { sid = 'w' + Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('recepta_sid', sid); }
