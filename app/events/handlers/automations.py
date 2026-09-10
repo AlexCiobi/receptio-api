@@ -8,7 +8,7 @@ automation means adding a handler here — no change to any channel.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from app import db, notify
@@ -41,6 +41,34 @@ async def _appointment(appointment_id: str):
         """,
         appointment_id,
     )
+
+
+#: Nobody wants a reminder at two in the morning. The window is wider than the
+#: one for outbound calls in app/voice/outbound.py — a message can be read later,
+#: a ringing phone cannot be unrung.
+QUIET_START, QUIET_END = time(8, 0), time(21, 0)
+
+
+def _next_sending_time(now: datetime, tz: str) -> datetime | None:
+    """When this message may go out, or None if it may go now.
+
+    The outbox does not guarantee a handler runs at the moment the event falls
+    due; it runs on the next pass of the worker. On a host that sleeps when idle
+    that pass can be hours late and land in the middle of the night, so lateness
+    is deferred to the morning rather than delivered at whatever hour the
+    service happened to wake up.
+    """
+    zone = ZoneInfo(tz)
+    local = now.astimezone(zone)
+    if QUIET_START <= local.time() <= QUIET_END:
+        return None
+
+    morning = local.replace(
+        hour=QUIET_START.hour, minute=QUIET_START.minute, second=0, microsecond=0
+    )
+    if local.time() > QUIET_END:
+        morning += timedelta(days=1)
+    return morning.astimezone(now.tzinfo)
 
 
 @bus.on("booking.created")
@@ -119,6 +147,25 @@ async def send_reminder(business_id: str, payload: dict) -> None:
     )
     if status != "confirmed":
         return  # cancelled since; reminding would be worse than silence
+
+    now = datetime.now(appointment["starts_at"].tzinfo)
+    if appointment["starts_at"] <= now:
+        return  # the appointment has already started; a reminder now is noise
+
+    later = _next_sending_time(now, business["timezone"])
+    if later is not None and later < appointment["starts_at"]:
+        # Too late at night to send, and there is still morning left before the
+        # appointment: hand it back to the outbox instead of waking someone up.
+        await db.execute(
+            """
+            insert into events (business_id, type, payload, due_at)
+            values ($1, 'appointment.reminder_due', $2::jsonb, $3)
+            """,
+            business_id,
+            db.json({"appointment_id": payload["appointment_id"]}),
+            later,
+        )
+        return
 
     local = appointment["starts_at"].astimezone(ZoneInfo(business["timezone"]))
     await notify.reach(
