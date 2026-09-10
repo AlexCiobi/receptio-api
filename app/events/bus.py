@@ -68,6 +68,22 @@ async def is_enabled(business_id: str, automation: str) -> dict | None:
     return await _enabled(business_id, automation)
 
 
+async def record_run(business_id: str, automation: str) -> None:
+    """Mark that an automation did its work.
+
+    Called after the side effect, never before: a counter that ticks up on
+    intent rather than on delivery is exactly the number nobody can trust.
+    """
+    await db.execute(
+        """
+        update automations set runs = runs + 1, last_run_at = now()
+        where business_id = $1 and type = $2
+        """,
+        business_id,
+        automation,
+    )
+
+
 async def drain(limit: int = 20) -> int:
     """Process one batch of pending events. Returns how many were handled."""
     rows = await db.fetch(

@@ -123,4 +123,5 @@ async def handle_new_review(business_id: str, review_id: str) -> dict:
         "update reviews set published_reply = draft_reply, published_at = now() where id = $1",
         review_id,
     )
+    await bus.record_run(business_id, "review_reply")
     return {"status": "published", "reply": text}

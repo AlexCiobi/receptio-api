@@ -19,7 +19,11 @@ logger = logging.getLogger(__name__)
 
 async def _business(business_id: str):
     return await db.fetchrow(
-        "select name, phone, timezone, review_url from businesses where id = $1",
+        """
+        select name, phone, timezone, review_url,
+               escalation_phone, escalation_email
+        from businesses where id = $1
+        """,
         business_id,
     )
 
@@ -69,6 +73,7 @@ async def confirm_booking(business_id: str, payload: dict) -> None:
         "\n".join(parts),
         subject=f"Confirmare programare — {business['name']}",
     )
+    await bus.record_run(business_id, "booking_confirmation")
 
 
 @bus.on("booking.created")
@@ -123,6 +128,7 @@ async def send_reminder(business_id: str, payload: dict) -> None:
         f"ora {local:%H:%M}. Dacă nu mai puteți ajunge, anunțați-ne.",
         subject=f"Reminder — {business['name']}",
     )
+    await bus.record_run(business_id, "appointment_reminder")
 
 
 @bus.on("appointment.completed")
@@ -158,6 +164,7 @@ async def request_review(business_id: str, payload: dict) -> None:
         subject="Cum a fost?",
     )
     await bus.emit(business_id, "review.requested", {"contact_id": payload["contact_id"]})
+    await bus.record_run(business_id, "review_request")
 
 
 @bus.on("booking.cancelled")
@@ -178,19 +185,31 @@ async def notify_cancellation(business_id: str, payload: dict) -> None:
         "Ne puteți contacta oricând pentru una nouă.",
         subject="Programare anulată",
     )
+    await bus.record_run(business_id, "booking_confirmation")
 
 
 @bus.on("call.escalated")
 async def alert_owner(business_id: str, payload: dict) -> None:
-    """Tell the business a human is needed, while it still matters."""
+    """Tell the business a human is needed, while it still matters.
+
+    Sent to the escalation contact set in Setări, not to the number printed on
+    the door: in a clinic that one rings at the reception desk which is already
+    busy with the person standing in front of it.
+    """
     business = await _business(business_id)
-    if business is None or not business["phone"]:
+    if business is None:
         return
 
-    await notify.send_whatsapp(
-        business_id,
-        business["phone"],
+    text = (
         "Un client are nevoie de cineva. "
         f"Motiv: {payload.get('reason', 'nespecificat')}. "
-        f"Telefon: {payload.get('contact_phone', 'necunoscut')}",
+        f"Telefon: {payload.get('contact_phone', 'necunoscut')}"
     )
+
+    phone = business["escalation_phone"] or business["phone"]
+    if phone:
+        await notify.send_whatsapp(business_id, phone, text)
+    if business["escalation_email"]:
+        await notify.send_email(
+            business["escalation_email"], f"Escaladare — {business['name']}", text
+        )
