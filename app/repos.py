@@ -35,6 +35,16 @@ class BusinessRepo:
             phone_number_id,
         )
 
+    async def by_voice_number(self, number: str):
+        """Route an inbound call by the number that was dialled."""
+        return await db.fetchrow(
+            """
+            select id, slug, name from businesses
+            where voice_number = $1 or vapi_phone_number_id = $1
+            """,
+            number,
+        )
+
     async def by_widget_key(self, key: str):
         return await db.fetchrow(
             "select id, slug, name from businesses where widget_key = $1", key
@@ -288,6 +298,44 @@ class ContactRepo:
 _UUID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
 )
+
+
+class CallRepo:
+    """Call records, written when Vapi reports a finished call."""
+
+    async def record(
+        self,
+        business_id: str,
+        vapi_call_id: str | None,
+        from_number: str | None,
+        transcript: str | None,
+        summary: str | None,
+        outcome: str | None,
+        duration_s: int | None,
+        recording_url: str | None,
+    ) -> None:
+        await db.execute(
+            """
+            insert into calls
+              (business_id, vapi_call_id, from_number, transcript, summary,
+               outcome, duration_s, recording_url)
+            values ($1, $2, $3, $4, $5, $6, $7, $8)
+            on conflict (vapi_call_id) do update set
+              transcript = excluded.transcript,
+              summary = excluded.summary,
+              outcome = excluded.outcome,
+              duration_s = excluded.duration_s,
+              recording_url = excluded.recording_url
+            """,
+            business_id,
+            vapi_call_id,
+            from_number,
+            transcript,
+            summary,
+            outcome,
+            duration_s,
+            recording_url,
+        )
 
 
 class InternalBooking:

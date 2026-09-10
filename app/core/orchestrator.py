@@ -34,6 +34,8 @@ class Orchestrator:
 
     def __init__(self, deps: Dependencies) -> None:
         self._deps = deps
+        #: Read-only access for adapters that need the same tools (voice).
+        self.deps = deps
         self._client = AsyncAnthropic(api_key=settings.anthropic_api_key)
 
     async def respond(self, ctx: ChannelContext, user_text: str) -> Reply:

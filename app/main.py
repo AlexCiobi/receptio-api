@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app import db
+from app.channels.voice.router import router as voice_router
+from app.channels.web.router import router as web_router
 from app.channels.whatsapp.router import router as whatsapp_router
 from app.config import settings
 from app.core.deps import Dependencies
 from app.core.orchestrator import Orchestrator
+from app.events import bus
+
+# Importing registers the @bus.on handlers. Must be at module level: an
+# `import app.…` inside lifespan() binds the name `app` locally and shadows the
+# FastAPI instance passed in as the parameter.
+import app.events.handlers.automations  # noqa: E402,F401
 from app.repos import (
     BusinessRepo,
+    CallRepo,
     ContactRepo,
     ConversationRepo,
     InternalBooking,
@@ -35,6 +46,7 @@ class Repos:
         self.businesses = BusinessRepo()
         self.conversations = ConversationRepo()
         self.contacts = ContactRepo()
+        self.calls = CallRepo()
 
 
 @asynccontextmanager
@@ -54,13 +66,21 @@ async def lifespan(app: FastAPI):
         )
     )
 
+    worker = asyncio.create_task(bus.run_forever())
+
     logger.info("recepta-api ready (model=%s)", settings.model)
     yield
+
+    worker.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await worker
     await db.disconnect()
 
 
 app = FastAPI(title="Recepta API", version="0.1.0", lifespan=lifespan)
 app.include_router(whatsapp_router)
+app.include_router(voice_router)
+app.include_router(web_router)
 
 
 @app.get("/health")

@@ -67,15 +67,34 @@ def test_channels_do_not_bypass_the_orchestrator() -> None:
     )
 
 
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    """Docstrings explain the adapter; they are not smuggled prompt text."""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                ids.add(id(body[0].value))
+    return ids
+
+
 def test_prompt_text_lives_only_in_core() -> None:
     """No channel file may carry a system-prompt-sized string literal."""
     offenders: list[str] = []
 
     for path in _channel_files():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        docstrings = _docstring_nodes(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if len(node.value) > 400:
+                if len(node.value) > 400 and id(node) not in docstrings:
                     offenders.append(f"{path.name}:{node.lineno}")
 
     assert not offenders, (

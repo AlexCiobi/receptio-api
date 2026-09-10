@@ -67,3 +67,10 @@ async def fetchval(query: str, *args: Any) -> Any:
 async def execute(query: str, *args: Any) -> str:
     async with pool().acquire() as c:
         return await c.execute(query, *args)
+
+
+def json(value: Any) -> str:
+    """Serialise a dict for a jsonb parameter."""
+    import json as _json
+
+    return _json.dumps(value, ensure_ascii=False, default=str)

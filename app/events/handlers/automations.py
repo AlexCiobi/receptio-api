@@ -1,0 +1,196 @@
+"""Automations, as handlers on the event bus.
+
+Each is opt-in per business via the `automations` table, so a client who does
+not want review requests simply never has that row enabled. Adding a new
+automation means adding a handler here — no change to any channel.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app import db, notify
+from app.events import bus
+
+logger = logging.getLogger(__name__)
+
+
+async def _business(business_id: str):
+    return await db.fetchrow(
+        "select name, phone, timezone, review_url from businesses where id = $1",
+        business_id,
+    )
+
+
+async def _appointment(appointment_id: str):
+    return await db.fetchrow(
+        """
+        select a.id, a.starts_at, a.contact_id, a.business_id,
+               c.name as contact_name, s.name as service, t.name as staff
+        from appointments a
+        join contacts c on c.id = a.contact_id
+        left join kb_services s on s.id = a.service_id
+        left join kb_staff t on t.id = a.staff_id
+        where a.id = $1
+        """,
+        appointment_id,
+    )
+
+
+@bus.on("booking.created")
+async def confirm_booking(business_id: str, payload: dict) -> None:
+    """Tell the customer the appointment is in the diary."""
+    config = await bus.is_enabled(business_id, "booking_confirmation")
+    if config is None:
+        return
+
+    appointment = await _appointment(payload["appointment_id"])
+    business = await _business(business_id)
+    if appointment is None or business is None:
+        return
+
+    local = appointment["starts_at"].astimezone(ZoneInfo(business["timezone"]))
+    parts = [
+        f"Programarea la {business['name']} este confirmată:",
+        f"{local:%d.%m.%Y}, ora {local:%H:%M}",
+    ]
+    if appointment["service"]:
+        parts.append(f"Serviciu: {appointment['service']}")
+    if appointment["staff"]:
+        parts.append(f"Cu: {appointment['staff']}")
+    if business["phone"]:
+        parts.append(f"Pentru modificări: {business['phone']}")
+
+    await notify.reach(
+        business_id,
+        str(appointment["contact_id"]),
+        "\n".join(parts),
+        subject=f"Confirmare programare — {business['name']}",
+    )
+
+
+@bus.on("booking.created")
+async def schedule_reminder(business_id: str, payload: dict) -> None:
+    """Queue a reminder for the day before.
+
+    Written as a future-dated event rather than a sleeping task, so a restart
+    does not lose it.
+    """
+    config = await bus.is_enabled(business_id, "appointment_reminder")
+    if config is None:
+        return
+
+    appointment = await _appointment(payload["appointment_id"])
+    if appointment is None:
+        return
+
+    hours_before = int(config.get("hours_before", 24))
+    due = appointment["starts_at"] - timedelta(hours=hours_before)
+    if due <= datetime.now(due.tzinfo):
+        return  # booked inside the reminder window; nothing to remind about
+
+    await db.execute(
+        """
+        insert into events (business_id, type, payload, due_at)
+        values ($1, 'appointment.reminder_due', $2::jsonb, $3)
+        """,
+        business_id,
+        db.json({"appointment_id": payload["appointment_id"]}),
+        due,
+    )
+
+
+@bus.on("appointment.reminder_due")
+async def send_reminder(business_id: str, payload: dict) -> None:
+    appointment = await _appointment(payload["appointment_id"])
+    business = await _business(business_id)
+    if appointment is None or business is None:
+        return
+
+    status = await db.fetchval(
+        "select status from appointments where id = $1", appointment["id"]
+    )
+    if status != "confirmed":
+        return  # cancelled since; reminding would be worse than silence
+
+    local = appointment["starts_at"].astimezone(ZoneInfo(business["timezone"]))
+    await notify.reach(
+        business_id,
+        str(appointment["contact_id"]),
+        f"Vă reamintim programarea de mâine la {business['name']}, "
+        f"ora {local:%H:%M}. Dacă nu mai puteți ajunge, anunțați-ne.",
+        subject=f"Reminder — {business['name']}",
+    )
+
+
+@bus.on("appointment.completed")
+async def request_review(business_id: str, payload: dict) -> None:
+    """Ask for a review after the visit, once, and not immediately."""
+    config = await bus.is_enabled(business_id, "review_request")
+    if config is None:
+        return
+
+    business = await _business(business_id)
+    if business is None or not business["review_url"]:
+        return
+
+    already = await db.fetchval(
+        """
+        select 1 from events
+        where business_id = $1 and type = 'review.requested'
+          and payload->>'contact_id' = $2
+          and created_at > now() - interval '90 days'
+        limit 1
+        """,
+        business_id,
+        payload["contact_id"],
+    )
+    if already:
+        return  # asking the same person every visit is how you lose them
+
+    await notify.reach(
+        business_id,
+        payload["contact_id"],
+        f"Mulțumim că ați ales {business['name']}. "
+        f"Dacă aveți un minut, o recenzie ne ajută mult: {business['review_url']}",
+        subject="Cum a fost?",
+    )
+    await bus.emit(business_id, "review.requested", {"contact_id": payload["contact_id"]})
+
+
+@bus.on("booking.cancelled")
+async def notify_cancellation(business_id: str, payload: dict) -> None:
+    config = await bus.is_enabled(business_id, "booking_confirmation")
+    if config is None:
+        return
+
+    appointment = await _appointment(payload["appointment_id"])
+    business = await _business(business_id)
+    if appointment is None or business is None:
+        return
+
+    await notify.reach(
+        business_id,
+        str(appointment["contact_id"]),
+        f"Programarea de la {business['name']} a fost anulată. "
+        "Ne puteți contacta oricând pentru una nouă.",
+        subject="Programare anulată",
+    )
+
+
+@bus.on("call.escalated")
+async def alert_owner(business_id: str, payload: dict) -> None:
+    """Tell the business a human is needed, while it still matters."""
+    business = await _business(business_id)
+    if business is None or not business["phone"]:
+        return
+
+    await notify.send_whatsapp(
+        business_id,
+        business["phone"],
+        "Un client are nevoie de cineva. "
+        f"Motiv: {payload.get('reason', 'nespecificat')}. "
+        f"Telefon: {payload.get('contact_phone', 'necunoscut')}",
+    )
