@@ -84,21 +84,36 @@ async def record_run(business_id: str, automation: str) -> None:
     )
 
 
+#: A lease older than this is considered abandoned and may be re-claimed.
+LEASE = "2 minutes"
+
+
 async def drain(limit: int = 20) -> int:
-    """Process one batch of pending events. Returns how many were handled."""
+    """Process one batch of pending events. Returns how many were handled.
+
+    Rows are *claimed* first, in one statement, so two workers on the same
+    table — the old and the new instance during a deploy, say — cannot both
+    run the same handler. Without the claim they did, and a customer received
+    a cancellation notice twice.
+    """
     rows = await db.fetch(
-        """
-        select id, business_id, type, payload, attempts
-        from events
-        where processed_at is null
-          and attempts < $2
-          -- A reminder is written the moment the booking is made, dated for the
-          -- day before the appointment. Without this line it was picked up on
-          -- the very next pass, so the customer got "vă reamintim programarea de
-          -- mâine" seconds after booking it.
-          and coalesce(due_at, created_at) <= now()
-        order by coalesce(due_at, created_at)
-        limit $1
+        f"""
+        update events set claimed_at = now()
+        where id in (
+          select id from events
+          where processed_at is null
+            and attempts < $2
+            -- A reminder is written the moment the booking is made, dated for the
+            -- day before the appointment. Without this line it was picked up on
+            -- the very next pass, so the customer got "vă reamintim programarea de
+            -- mâine" seconds after booking it.
+            and coalesce(due_at, created_at) <= now()
+            and (claimed_at is null or claimed_at < now() - interval '{LEASE}')
+          order by coalesce(due_at, created_at)
+          limit $1
+          for update skip locked
+        )
+        returning id, business_id, type, payload, attempts
         """,
         limit,
         MAX_ATTEMPTS,
@@ -117,7 +132,10 @@ async def drain(limit: int = 20) -> int:
         except Exception:
             logger.exception("event %s (%s) failed", row["id"], row["type"])
             await db.execute(
-                "update events set attempts = attempts + 1, last_error = $2 where id = $1",
+                """
+                update events set attempts = attempts + 1, last_error = $2, claimed_at = null
+                where id = $1
+                """,
                 row["id"],
                 "handler raised",
             )

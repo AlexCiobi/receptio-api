@@ -48,3 +48,18 @@ async def test_drain_filters_on_due_at(captured_sql: list[str]) -> None:
 @pytest.fixture()
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_drain_claims_rows_before_handling(captured_sql: list[str]) -> None:
+    """Two workers must not both run the handler for one event.
+
+    The old and the new instance overlap on every deploy; on the playground's
+    first day they both drained the same row and a cancellation went out twice.
+    """
+    await bus.drain()
+
+    query = captured_sql[0].lower()
+    assert query.lstrip().startswith("update events set claimed_at"), "rows are not claimed"
+    assert "for update skip locked" in query
+    assert "claimed_at is null or claimed_at <" in query, "an abandoned lease must lapse"
