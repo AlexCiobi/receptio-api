@@ -23,6 +23,9 @@ from app.events import bus
 # `import app.…` inside lifespan() binds the name `app` locally and shadows the
 # FastAPI instance passed in as the parameter.
 import app.events.handlers.automations  # noqa: E402,F401
+import app.playground.expiry  # noqa: E402,F401
+from app.playground import sandbox as playground_sandbox
+from app.playground.router import router as playground_router
 from app.repos import (
     BusinessRepo,
     CallRepo,
@@ -67,6 +70,13 @@ async def lifespan(app: FastAPI):
         )
     )
 
+    # Sandboxes that fell due while the host was asleep. The outbox would get
+    # to them too, but not before a visitor with a stale key had hit a 404
+    # that should have been there already.
+    purged = await playground_sandbox.purge_expired()
+    if purged:
+        logger.info("purged %d expired sandboxes", purged)
+
     worker = asyncio.create_task(bus.run_forever())
 
     logger.info("recepta-api ready (model=%s)", settings.model)
@@ -100,6 +110,7 @@ app.add_middleware(
 app.include_router(whatsapp_router)
 app.include_router(voice_router)
 app.include_router(web_router)
+app.include_router(playground_router)
 
 
 @app.get("/health")

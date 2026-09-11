@@ -13,7 +13,12 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-CHANNELS_DIR = Path(__file__).resolve().parent.parent / "app" / "channels"
+APP_DIR = Path(__file__).resolve().parent.parent / "app"
+CHANNELS_DIR = APP_DIR / "channels"
+
+#: The playground is not a channel, but it is held to the same rule: it puts a
+#: visitor in front of the orchestrator and adds nothing the core does not do.
+GUARDED_DIRS = (CHANNELS_DIR, APP_DIR / "playground")
 
 #: A channel adapter may not reach for these. It receives text, calls
 #: `orchestrator.respond`, and renders the reply.
@@ -40,7 +45,9 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def _channel_files() -> list[Path]:
-    return sorted(p for p in CHANNELS_DIR.rglob("*.py") if p.name != "__init__.py")
+    return sorted(
+        p for d in GUARDED_DIRS for p in d.rglob("*.py") if p.name != "__init__.py"
+    )
 
 
 def test_channels_directory_exists() -> None:
@@ -53,13 +60,13 @@ def test_channels_do_not_bypass_the_orchestrator() -> None:
     for path in _channel_files():
         for module in _imported_modules(path):
             if module.startswith("app.core.") and module not in ALLOWED_CORE_IMPORTS:
-                violations.append(f"{path.relative_to(CHANNELS_DIR.parent.parent)} -> {module}")
+                violations.append(f"{path.relative_to(APP_DIR.parent)} -> {module}")
                 continue
             if any(
                 module == prefix or module.startswith(prefix + ".")
                 for prefix in FORBIDDEN_PREFIXES
             ):
-                violations.append(f"{path.relative_to(CHANNELS_DIR.parent.parent)} -> {module}")
+                violations.append(f"{path.relative_to(APP_DIR.parent)} -> {module}")
 
     assert not violations, (
         "Channel adapters must go through app.core.orchestrator.respond(). "

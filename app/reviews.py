@@ -19,6 +19,7 @@ from anthropic import AsyncAnthropic
 
 from app import db
 from app.config import settings
+from app.models.kb import KnowledgeBase
 from app.repos import KnowledgeBaseRepo
 
 logger = logging.getLogger(__name__)
@@ -27,25 +28,24 @@ logger = logging.getLogger(__name__)
 HUMAN_THRESHOLD = 3
 
 
-async def draft_reply(business_id: str, review_id: str) -> str | None:
-    review = await db.fetchrow(
-        """
-        select id, author, rating, body, source
-        from reviews where id = $1 and business_id = $2
-        """,
-        review_id,
-        business_id,
-    )
-    if review is None:
-        return None
+def needs_human(rating: int | None) -> bool:
+    """Whether a person, not the model, must sign off on the reply."""
+    return (rating or 5) <= HUMAN_THRESHOLD
 
-    kb = await KnowledgeBaseRepo().get(business_id)
 
+async def compose_reply(
+    kb: KnowledgeBase, rating: int | None, author: str | None, body: str
+) -> str:
+    """Write the reply itself, from the review text and the business's KB.
+
+    Separated from `draft_reply` so the playground can run it on a review a
+    prospect just typed, without a row in `reviews`. One prompt, two callers.
+    """
     tone = (
         "Recenzia e critică. Nu te apăra, nu explica, nu contrazice. "
         "Recunoaște problema, cere scuze scurt și invită persoana să ia legătura "
         "direct. Maximum trei propoziții."
-        if (review["rating"] or 5) <= HUMAN_THRESHOLD
+        if needs_human(rating)
         else "Recenzia e pozitivă. Mulțumește scurt și personal. "
         "Maximum două propoziții, fără formule șablon."
     )
@@ -69,14 +69,28 @@ async def draft_reply(business_id: str, review_id: str) -> str | None:
             {
                 "role": "user",
                 "content": (
-                    f"Recenzie {review['rating']}/5 de la {review['author'] or 'un client'}:\n"
-                    f"{review['body']}"
+                    f"Recenzie {rating or 5}/5 de la {author or 'un client'}:\n{body}"
                 ),
             }
         ],
     )
+    return "\n".join(b.text for b in response.content if b.type == "text").strip()
 
-    text = "\n".join(b.text for b in response.content if b.type == "text").strip()
+
+async def draft_reply(business_id: str, review_id: str) -> str | None:
+    review = await db.fetchrow(
+        """
+        select id, author, rating, body, source
+        from reviews where id = $1 and business_id = $2
+        """,
+        review_id,
+        business_id,
+    )
+    if review is None:
+        return None
+
+    kb = await KnowledgeBaseRepo().get(business_id)
+    text = await compose_reply(kb, review["rating"], review["author"], review["body"])
     if not text:
         return None
 

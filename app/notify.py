@@ -67,12 +67,33 @@ async def send_email(to: str, subject: str, body: str) -> bool:
     return True
 
 
+async def _record(
+    business_id: str, contact_id: str | None, channel: str, text: str, subject: str
+) -> None:
+    """Keep what went out. A log line is not a record anyone can show."""
+    await db.execute(
+        """
+        insert into outbound_messages (business_id, contact_id, channel, subject, text)
+        values ($1, $2, $3, $4, $5)
+        """,
+        business_id,
+        contact_id,
+        channel,
+        subject or None,
+        text,
+    )
+
+
 async def reach(business_id: str, contact_id: str, text: str, subject: str = "") -> bool:
     """Send on whichever channel we actually have for this person.
 
     WhatsApp first because it is where the conversation already happened, then
     SMS, then email. Falling back rather than fanning out: three copies of the
     same reminder is how a helpful message becomes spam.
+
+    Every outcome is written to `outbound_messages`, including the one where
+    there was nobody to send to — that row is what tells the owner a website
+    booking was made by someone who left no number.
     """
     row = await db.fetchrow(
         "select phone, email from contacts where id = $1 and business_id = $2",
@@ -85,12 +106,16 @@ async def reach(business_id: str, contact_id: str, text: str, subject: str = "")
         # A website visitor who never left a number. Saying so is more useful
         # than a silent False three layers down.
         logger.info("contact %s has no way to be reached", contact_id)
+        await _record(business_id, contact_id, "none", text, subject)
         return False
 
     if row["phone"] and await send_whatsapp(business_id, row["phone"], text):
+        await _record(business_id, contact_id, "whatsapp", text, subject)
         return True
     if row["phone"] and await send_sms(row["phone"], text):
+        await _record(business_id, contact_id, "sms", text, subject)
         return True
-    if row["email"]:
-        return await send_email(row["email"], subject or "Mesaj", text)
+    if row["email"] and await send_email(row["email"], subject or "Mesaj", text):
+        await _record(business_id, contact_id, "email", text, subject)
+        return True
     return False

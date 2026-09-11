@@ -293,6 +293,23 @@ class ContactRepo:
         channel_key = None if number else ctx.conversation_key
 
         if number:
+            # The same session may already be a contact without a number — a
+            # website visitor who asked something before booking. Give that row
+            # the number rather than inserting a second one that would collide
+            # on channel_key.
+            row = await db.fetchrow(
+                """
+                update contacts set phone = $3, name = coalesce($2, name)
+                where business_id = $1 and channel_key = $4 and phone is null
+                  and not exists (select 1 from contacts where business_id = $1 and phone = $3)
+                returning id
+                """,
+                ctx.business_id,
+                name or ctx.contact_name,
+                number,
+                ctx.conversation_key,
+            )
+        if number and row is None:
             row = await db.fetchrow(
                 """
                 insert into contacts (business_id, name, phone, channel_key)
@@ -307,12 +324,16 @@ class ContactRepo:
                 number,
                 ctx.conversation_key,
             )
-        else:
+        elif not number:
             row = await db.fetchrow(
                 """
                 insert into contacts (business_id, name, channel_key)
                 values ($1, $2, $3)
-                on conflict (business_id, channel_key) do update
+                -- The unique index is partial, and Postgres will only infer it
+                -- when the predicate is repeated here. Without it: "no unique
+                -- or exclusion constraint matching the ON CONFLICT
+                -- specification", on every website visitor without a number.
+                on conflict (business_id, channel_key) where channel_key is not null do update
                   set name = coalesce(excluded.name, contacts.name)
                 returning id
                 """,
@@ -538,6 +559,30 @@ class InternalBooking:
             return BookingResult(
                 ok=False, reason="Intervalul tocmai a fost ocupat. Propune altul."
             )
+        except asyncpg.exceptions.UniqueViolationError:
+            # This person already holds this exact time. The model sometimes
+            # calls book twice in one turn; the second call must not become a
+            # second appointment, and must not read as a failure either — it is
+            # the same booking, so hand back the one that exists.
+            existing = await db.fetchrow(
+                """
+                select a.id, a.starts_at, t.name as staff_name
+                from appointments a left join kb_staff t on t.id = a.staff_id
+                where a.business_id = $1 and a.contact_id = $2
+                  and a.starts_at = $3 and a.status = 'confirmed'
+                """,
+                business_id,
+                contact_id,
+                starts_at,
+            )
+            if existing is None:
+                raise
+            return BookingResult(
+                ok=True,
+                appointment_id=str(existing["id"]),
+                starts_at=existing["starts_at"],
+                staff_name=existing["staff_name"],
+            )
         except Exception as exc:
             # Anything else is our bug, not a busy calendar. Saying "just taken"
             # here sent the agent hunting for other slots that also failed, and
@@ -665,9 +710,15 @@ def _serialise(content: Any) -> Any:
 
 
 def _ceil_to_half_hour(dt: datetime) -> datetime:
+    """The first half-hour mark at or after `dt`.
+
+    *At* matters: a customer who asks for eleven o'clock sends `earliest` as
+    exactly 11:00, and a strict "after" here skipped that slot on an empty
+    diary, so the agent told them eleven was taken.
+    """
     add = (30 - dt.minute % 30) % 30
     out = dt.replace(second=0, microsecond=0) + timedelta(minutes=add)
-    return out if out > dt else out + timedelta(minutes=30)
+    return out if out >= dt else out + timedelta(minutes=30)
 
 
 DAYS_RO = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"]

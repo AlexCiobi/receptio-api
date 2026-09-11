@@ -260,6 +260,10 @@ class ToolDispatcher:
             contact_id = await self._ensure_contact(
                 args.get("customer_name"), args.get("customer_phone")
             )
+            # So a cancel later in the same conversation knows whose booking
+            # it may touch. Nothing else ever set this, which is why cancel
+            # always answered "no appointment found".
+            self._ctx.contact_id = contact_id
             starts_at = datetime.fromisoformat(args["starts_at"])
             if starts_at.tzinfo is None:
                 starts_at = starts_at.replace(tzinfo=self._tz)
@@ -281,14 +285,13 @@ class ToolDispatcher:
             }
 
         if name == CANCEL:
-            if not self._ctx.contact_id:
-                return {
-                    "status": "not_found",
-                    "message": "Nu am găsit nicio programare pentru acest client.",
-                }
+            # The person is whoever this conversation belongs to: the caller's
+            # number on the phone and WhatsApp, the session on the website.
+            contact_id = self._ctx.contact_id or await self._ensure_contact(None, None)
+            self._ctx.contact_id = contact_id
             result = await self._booking.cancel(
                 self._ctx.business_id,
-                self._ctx.contact_id,
+                contact_id,
                 args.get("appointment_id"),
             )
             if not result.ok:
