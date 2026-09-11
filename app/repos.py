@@ -227,10 +227,9 @@ class ConversationRepo:
             cid,
             self.MAX_TURNS,
         )
-        return [
-            {"role": r["role"], "content": _as_json(r["content"])}
-            for r in reversed(rows)
-        ]
+        return repair_history(
+            [{"role": r["role"], "content": _as_json(r["content"])} for r in reversed(rows)]
+        )
 
     async def append(
         self,
@@ -671,6 +670,53 @@ class InternalBooking:
 
 
 # ---------------------------------------------------------------- helpers
+
+
+def _block_ids(content: Any, kind: str) -> set[str]:
+    if not isinstance(content, list):
+        return set()
+    key = "id" if kind == "tool_use" else "tool_use_id"
+    return {b[key] for b in content if isinstance(b, dict) and b.get("type") == kind and key in b}
+
+
+def repair_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Make a stored conversation acceptable to the model again.
+
+    Two things break it. A turn that ended after the assistant asked for a
+    tool but before the result was written — a crash, a timeout, a response
+    cut off by max_tokens — leaves a `tool_use` with no `tool_result`, and the
+    API refuses the whole conversation from then on: the customer can never
+    get another answer in that chat. And the history window can open in the
+    middle of a tool exchange, so the first message is a `tool_result` for a
+    call the model cannot see.
+
+    Unanswered tool calls are removed; an assistant turn left empty by that is
+    dropped; leading orphan results are skipped.
+    """
+    out: list[dict[str, Any]] = []
+    for i, msg in enumerate(messages):
+        content = msg["content"]
+        if msg["role"] == "assistant":
+            asked = _block_ids(content, "tool_use")
+            if asked:
+                answered = _block_ids(messages[i + 1]["content"], "tool_result") if i + 1 < len(messages) else set()
+                missing = asked - answered
+                if missing:
+                    content = [
+                        b for b in content
+                        if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") in missing)
+                    ]
+                    # Thinking blocks cannot stand alone either.
+                    if not any(isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip() for b in content):
+                        continue
+        else:
+            given = _block_ids(content, "tool_result")
+            if given:
+                previous = out[-1]["content"] if out and out[-1]["role"] == "assistant" else None
+                if not given & _block_ids(previous, "tool_use"):
+                    continue  # results for a call that is not in the window
+        out.append({"role": msg["role"], "content": content})
+    return out
 
 
 def _as_dict(raw: Any) -> dict[str, Any]:

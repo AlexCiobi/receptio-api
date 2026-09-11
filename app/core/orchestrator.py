@@ -61,21 +61,18 @@ class Orchestrator:
         tools_used: list[str] = []
 
         for _ in range(MAX_TOOL_ROUNDS):
-            response = await self._client.messages.create(
-                model=settings.model,
-                max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
-                thinking={"type": "adaptive"},
-                output_config={"effort": settings.effort_for(ctx.channel)},
-                system=system,
-                tools=tools,
-                # One tool call per round. Booking is sequential by nature —
-                # check, then book, then confirm — and the one time the model
-                # was allowed to parallelise it emitted six identical
-                # book_appointment calls in a single response, ran out of
-                # output tokens, and the turn ended with no booking and no text.
-                tool_choice={"type": "auto", "disable_parallel_tool_use": True},
-                messages=messages,
-            )
+            try:
+                response = await self._create(ctx, system, tools, messages)
+            except Exception:
+                # The model call failed — a 400 for a malformed history, a
+                # 529, a timeout. The customer gets an honest apology on the
+                # channel they used, not a 500 the channel cannot render.
+                logger.exception(
+                    "model call failed (business=%s conversation=%s)",
+                    ctx.business_id,
+                    ctx.conversation_key,
+                )
+                return Reply(text=_fallback(kb), escalated=False, tools_used=tools_used)
 
             self._log_usage(ctx, response)
 
@@ -136,6 +133,23 @@ class Orchestrator:
             ctx.conversation_key,
         )
         return Reply(text=_fallback(kb), escalated=True, tools_used=tools_used)
+
+    async def _create(self, ctx: ChannelContext, system, tools, messages):
+        return await self._client.messages.create(
+            model=settings.model,
+            max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
+            thinking={"type": "adaptive"},
+            output_config={"effort": settings.effort_for(ctx.channel)},
+            system=system,
+            tools=tools,
+            # One tool call per round. Booking is sequential by nature —
+            # check, then book, then confirm — and the one time the model
+            # was allowed to parallelise it emitted six identical
+            # book_appointment calls in a single response, ran out of
+            # output tokens, and the turn ended with no booking and no text.
+            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+            messages=messages,
+        )
 
     def _log_usage(self, ctx: ChannelContext, response: Any) -> None:
         usage = getattr(response, "usage", None)
