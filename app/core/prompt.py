@@ -36,7 +36,8 @@ _CHANNEL_STYLE: dict[Channel, str] = {
     ),
     Channel.WEB: (
         "Scrii în chat-ul de pe site. Maximum 3-4 propoziții. Poți folosi liste "
-        "scurte când clarifică opțiunile. "
+        "scurte cu cratimă când clarifică opțiunile. Fără markdown: fără "
+        "asteriscuri, fără îngroșări, fără titluri — chatul afișează textul brut. "
         # On the phone and on WhatsApp the number arrives with the message. Here
         # there is nothing but a browser session, so a booking made without
         # asking leaves the business unable to reach the person it just promised
