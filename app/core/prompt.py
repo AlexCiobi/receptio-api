@@ -49,6 +49,10 @@ _CHANNEL_STYLE: dict[Channel, str] = {
 }
 
 
+#: Channels whose adapter speaks the greeting before the model is ever called.
+_CHANNEL_GREETS_FIRST = {Channel.VOICE, Channel.WEB}
+
+
 def _render_hours(hours: dict[str, str]) -> str:
     if not hours:
         return "Program: nespecificat. Nu inventa un program."
@@ -129,11 +133,23 @@ def build_system_prompt(kb: KnowledgeBase, channel: Channel) -> list[dict]:
     """
     style = _CHANNEL_STYLE[channel]
 
-    greeting_rule = (
-        f'La primul mesaj salută exact așa: "{kb.greeting}"'
-        if kb.greeting
-        else "La primul mesaj salută scurt, menționând numele afacerii."
-    )
+    # On the phone and in the website chat the channel itself delivers the
+    # greeting before the customer says a word — Vapi's firstMessage, the
+    # widget's opening bubble. Telling the model to greet "on the first
+    # message" then produced a second introduction on top of the first, on
+    # every call. Only WhatsApp has no such opener.
+    if channel in _CHANNEL_GREETS_FIRST:
+        greeting_rule = (
+            "Salutul de deschidere a fost deja rostit de tine, la începutul "
+            "conversației. Nu te mai prezenta, nu mai saluta și nu mai spune numele "
+            "afacerii ca introducere: răspunde direct la ce spune clientul."
+        )
+    else:
+        greeting_rule = (
+            f'La primul mesaj salută exact așa: "{kb.greeting}"'
+            if kb.greeting
+            else "La primul mesaj salută scurt, menționând numele afacerii."
+        )
 
     escalation = kb.escalation_sla or "revenim cât putem de repede"
 

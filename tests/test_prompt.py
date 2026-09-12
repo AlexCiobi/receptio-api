@@ -106,3 +106,15 @@ def test_tool_order_is_deterministic():
     second = [tool["name"] for tool in build_tools(make_kb(has_documents=True))]
 
     assert first == second
+
+
+def test_channels_that_greet_first_tell_the_model_not_to_greet_again() -> None:
+    """The phone and the widget open with the greeting themselves; the model
+    then introduced itself a second time on the customer's first sentence."""
+    kb = make_kb()
+    for channel in (Channel.VOICE, Channel.WEB):
+        text = "\n".join(b["text"] for b in build_system_prompt(kb, channel))
+        assert "Nu te mai prezenta" in text
+        assert "La primul mesaj salută" not in text
+    whatsapp = "\n".join(b["text"] for b in build_system_prompt(kb, Channel.WHATSAPP))
+    assert "La primul mesaj salută" in whatsapp
