@@ -7,8 +7,9 @@ all three. `tests/test_channel_isolation.py` enforces that structurally.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, AsyncIterator
 
 from anthropic import AsyncAnthropic
 
@@ -40,11 +41,32 @@ class Orchestrator:
 
     async def respond(self, ctx: ChannelContext, user_text: str) -> Reply:
         """Produce the reply for one inbound message on any channel."""
-        kb = await self._deps.kb.get(ctx.business_id)
-        store = self._deps.conversations
+        async for event in self.respond_stream(ctx, user_text):
+            if event["type"] == "done":
+                return event["reply"]
+        raise RuntimeError("stream ended without a reply")  # pragma: no cover
 
-        await store.append(ctx, role="user", content=user_text)
-        history = await store.history(ctx)
+    async def respond_stream(
+        self, ctx: ChannelContext, user_text: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """The same turn, as it happens.
+
+        Yields `{"type": "text", "delta": str}` as the model writes, so a voice
+        channel can start speaking the first sentence while the last is still
+        being generated; `{"type": "tool", "name": str}` when a tool runs; and
+        finally `{"type": "done", "reply": Reply}`. `respond` is this, drained.
+        """
+        store = self._deps.conversations
+        # The KB and the history do not depend on each other: one round trip,
+        # not two. This turn's message is added locally and written in the
+        # background — the write must land before the assistant's turn is
+        # written (order in the table is order in the conversation), but the
+        # model need not wait for it.
+        kb, history = await asyncio.gather(
+            self._deps.kb.get(ctx.business_id), store.history(ctx)
+        )
+        history = [*history, {"role": "user", "content": user_text}]
+        pending_write = asyncio.create_task(store.append(ctx, role="user", content=user_text))
 
         system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
@@ -62,7 +84,10 @@ class Orchestrator:
 
         for _ in range(MAX_TOOL_ROUNDS):
             try:
-                response = await self._create(ctx, system, tools, messages)
+                async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
+                    async for delta in stream.text_stream:
+                        yield {"type": "text", "delta": delta}
+                    response = await stream.get_final_message()
             except Exception:
                 # The model call failed — a 400 for a malformed history, a
                 # 529, a timeout. The customer gets an honest apology on the
@@ -72,7 +97,11 @@ class Orchestrator:
                     ctx.business_id,
                     ctx.conversation_key,
                 )
-                return Reply(text=_fallback(kb), escalated=False, tools_used=tools_used)
+                await pending_write
+                text = _fallback(kb)
+                yield {"type": "text", "delta": text}
+                yield {"type": "done", "reply": Reply(text=text, escalated=False, tools_used=tools_used)}
+                return
 
             self._log_usage(ctx, response)
 
@@ -86,19 +115,26 @@ class Orchestrator:
                 )
             elif response.stop_reason != "tool_use":
                 text = _extract_text(response)
+                await pending_write
                 await store.append(
                     ctx, role="assistant", content=response.content, text=text
                 )
-                return Reply(
-                    text=text or _fallback(kb),
-                    escalated=dispatcher.escalated,
-                    tools_used=tools_used,
-                )
+                if not text:
+                    text = _fallback(kb)
+                    yield {"type": "text", "delta": text}
+                yield {
+                    "type": "done",
+                    "reply": Reply(
+                        text=text, escalated=dispatcher.escalated, tools_used=tools_used
+                    ),
+                }
+                return
 
             # Persist the assistant turn *including* tool_use blocks. The demo
             # dropped these, so the model had no memory that a booking ran and
             # would happily book the same slot twice.
             messages.append({"role": "assistant", "content": response.content})
+            await pending_write
             await store.append(ctx, role="assistant", content=response.content)
 
             results = []
@@ -112,6 +148,7 @@ class Orchestrator:
                     payload = seen[signature]
                 else:
                     tools_used.append(block.name)
+                    yield {"type": "tool", "name": block.name}
                     payload = await dispatcher.dispatch(block.name, dict(block.input))
                     seen[signature] = payload
                 results.append(
@@ -132,11 +169,13 @@ class Orchestrator:
             ctx.business_id,
             ctx.conversation_key,
         )
-        return Reply(text=_fallback(kb), escalated=True, tools_used=tools_used)
+        text = _fallback(kb)
+        yield {"type": "text", "delta": text}
+        yield {"type": "done", "reply": Reply(text=text, escalated=True, tools_used=tools_used)}
 
-    async def _create(self, ctx: ChannelContext, system, tools, messages):
-        return await self._client.messages.create(
-            model=settings.model,
+    def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
+        return dict(
+            model=settings.model_for(ctx.channel),
             max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
             thinking={"type": "adaptive"},
             output_config={"effort": settings.effort_for(ctx.channel)},

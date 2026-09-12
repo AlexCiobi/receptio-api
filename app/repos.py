@@ -7,6 +7,9 @@ from another tenant's conversation, and here that is the query's job.
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import asyncpg
 import json
 import logging
@@ -54,57 +57,71 @@ class BusinessRepo:
 class KnowledgeBaseRepo:
     """Assembles the single source of truth every channel reads from."""
 
+    #: A Knowledge Base changes when the owner edits it, which is rarely; it
+    #: is read on every turn of every conversation. Fifteen seconds of
+    #: staleness is invisible to a caller; the round trips are not.
+    TTL_S = 15.0
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[float, KnowledgeBase]] = {}
+
     async def get(self, business_id: str) -> KnowledgeBase:
-        biz = await db.fetchrow(
-            """
-            select id, name, phone, address, email, timezone, locale
-            from businesses where id = $1
-            """,
-            business_id,
+        hit = self._cache.get(business_id)
+        if hit and time.monotonic() - hit[0] < self.TTL_S:
+            return hit[1]
+        kb = await self._load(business_id)
+        self._cache[business_id] = (time.monotonic(), kb)
+        return kb
+
+    async def _load(self, business_id: str) -> KnowledgeBase:
+        # Six independent reads, issued together: from a laptop in Bucharest to
+        # the database in Frankfurt they took 0.7s in series, on every turn of
+        # every conversation. The caller on the phone hears each of those.
+        biz, profile, services, staff, faqs, has_docs = await asyncio.gather(
+            db.fetchrow(
+                """
+                select id, name, phone, address, email, timezone, locale
+                from businesses where id = $1
+                """,
+                business_id,
+            ),
+            db.fetchrow(
+                """
+                select greeting, hours, policies, escalation_sla, emergency_keywords
+                from kb_profile where business_id = $1
+                """,
+                business_id,
+            ),
+            db.fetch(
+                """
+                select id, name, description, duration_min, price_display
+                from kb_services
+                where business_id = $1 and active
+                order by sort_order, name
+                """,
+                business_id,
+            ),
+            db.fetch(
+                """
+                select id, name, role, specialties
+                from kb_staff where business_id = $1 and active order by name
+                """,
+                business_id,
+            ),
+            db.fetch(
+                """
+                select question, answer, category
+                from kb_faqs where business_id = $1 and active order by sort_order
+                """,
+                business_id,
+            ),
+            db.fetchval(
+                "select 1 from kb_chunks where business_id = $1 limit 1", business_id
+            ),
         )
         if biz is None:
             raise LookupError(f"unknown business {business_id}")
-
-        profile = await db.fetchrow(
-            """
-            select greeting, hours, policies, escalation_sla, emergency_keywords
-            from kb_profile where business_id = $1
-            """,
-            business_id,
-        )
-
-        services = await db.fetch(
-            """
-            select id, name, description, duration_min, price_display
-            from kb_services
-            where business_id = $1 and active
-            order by sort_order, name
-            """,
-            business_id,
-        )
-        staff = await db.fetch(
-            """
-            select id, name, role, specialties
-            from kb_staff where business_id = $1 and active order by name
-            """,
-            business_id,
-        )
-        faqs = await db.fetch(
-            """
-            select question, answer, category
-            from kb_faqs where business_id = $1 and active order by sort_order
-            """,
-            business_id,
-        )
-        has_docs = bool(
-            await db.fetchval(
-                """
-                select 1 from kb_chunks
-                where business_id = $1 limit 1
-                """,
-                business_id,
-            )
-        )
+        has_docs = bool(has_docs)
 
         raw_policies = _as_dict(profile["policies"] if profile else None)
 

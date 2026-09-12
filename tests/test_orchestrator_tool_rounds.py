@@ -74,8 +74,29 @@ async def test_six_identical_calls_cut_off_by_max_tokens_still_book_once(monkeyp
     calls = []
     book = _Booking()
 
+    class _Stream:
+        """Just enough of the SDK's MessageStream: text deltas, then the message."""
+
+        def __init__(self, response) -> None:
+            self._response = response
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        @property
+        async def text_stream(self):
+            for b in self._response.content:
+                if b.type == "text":
+                    yield b.text
+
+        async def get_final_message(self):
+            return self._response
+
     class _Messages:
-        async def create(self, **kwargs):
+        def stream(self, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
                 blocks = [
@@ -87,8 +108,8 @@ async def test_six_identical_calls_cut_off_by_max_tokens_still_book_once(monkeyp
                     )
                     for i in range(6)
                 ]
-                return _Response(blocks, "max_tokens")
-            return _Response([_Block("text", text="Gata, programat.")], "end_turn")
+                return _Stream(_Response(blocks, "max_tokens"))
+            return _Stream(_Response([_Block("text", text="Gata, programat.")], "end_turn"))
 
     class _Client:
         def __init__(self, **kw) -> None:
@@ -104,9 +125,55 @@ async def test_six_identical_calls_cut_off_by_max_tokens_still_book_once(monkeyp
     reply = await o.respond(ctx, "15:00 e perfect.")
 
     assert reply.text == "Gata, programat."
+    assert calls[0]["model"] == "claude-opus-5", "web stays on Opus"
     assert book.calls == 1, "identical calls in one response must run once"
     assert calls[0]["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
     # Every tool_use got a result, so the API accepts the follow-up.
     results = calls[1]["messages"][-1]["content"]
     assert [r["tool_use_id"] for r in results] == [f"t{i}" for i in range(6)]
     assert len({json.dumps(r["content"]) for r in results}) == 1
+
+
+@pytest.mark.anyio
+async def test_voice_streams_text_and_uses_the_voice_model(monkeypatch) -> None:
+    """A caller hears the first sentence while the second is still being written."""
+    calls = []
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        @property
+        async def text_stream(self):
+            for piece in ("Avem loc ", "luni la nouă.", " Vă convine?"):
+                yield piece
+
+        async def get_final_message(self):
+            return _Response([_Block("text", text="Avem loc luni la nouă. Vă convine?")], "end_turn")
+
+    class _Messages:
+        def stream(self, **kwargs):
+            calls.append(kwargs)
+            return _Stream()
+
+    class _Client:
+        def __init__(self, **kw) -> None:
+            self.messages = _Messages()
+
+    monkeypatch.setattr(orch, "AsyncAnthropic", _Client)
+    deps = Dependencies(
+        kb=_KB(), retrieval=_Retrieval(), conversations=_Store(), contacts=_Contacts(), booking=_Booking()
+    )
+    ctx = ChannelContext(business_id="b", channel=Channel.VOICE, conversation_key="voice:c")
+
+    events = [e async for e in orch.Orchestrator(deps).respond_stream(ctx, "Aveți loc luni?")]
+
+    deltas = [e["delta"] for e in events if e["type"] == "text"]
+    assert deltas == ["Avem loc ", "luni la nouă.", " Vă convine?"]
+    assert events[-1]["type"] == "done"
+    assert events[-1]["reply"].text == "Avem loc luni la nouă. Vă convine?"
+    assert calls[0]["model"] == "claude-sonnet-5"
+    assert calls[0]["output_config"] == {"effort": "low"}

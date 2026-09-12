@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import reviews
@@ -135,6 +137,55 @@ async def message(request: Request, key: str, body: MessageIn):
         "escalated": reply.escalated,
         "tools_used": reply.tools_used,
     }
+
+
+@router.post("/{key}/stream")
+async def message_stream(request: Request, key: str, body: MessageIn):
+    """The same turn as `/message`, streamed as server-sent events.
+
+    `{"delta": str}` as the model writes, `{"tool": name}` when a tool runs,
+    then `{"done": true, "text", "escalated", "tools_used"}`. The voice tab
+    starts speaking the first sentence while the rest is still being written.
+    """
+    row = await _sandbox(key)
+    business_id = str(row["id"])
+
+    if await limits.turns_used(business_id) >= limits.MAX_TURNS:
+        raise HTTPException(
+            status_code=429,
+            detail="Ai epuizat mesajele acestui demo. Hai să vorbim despre al tău.",
+        )
+
+    channel = Channel(body.channel)
+    ctx = ChannelContext(
+        business_id=business_id,
+        channel=channel,
+        conversation_key=f"{body.channel}:{body.session}",
+        contact_phone=row["sandbox_caller_phone"] if channel is Channel.VOICE else None,
+    )
+    orchestrator: Orchestrator = request.app.state.orchestrator
+
+    async def events():
+        async for event in orchestrator.respond_stream(ctx, body.text):
+            if event["type"] == "text":
+                yield f"data: {json.dumps({'delta': event['delta']}, ensure_ascii=False)}\n\n"
+            elif event["type"] == "tool":
+                yield f"data: {json.dumps({'tool': event['name']})}\n\n"
+            else:
+                reply = event["reply"]
+                done = {
+                    "done": True,
+                    "text": reply.text,
+                    "escalated": reply.escalated,
+                    "tools_used": reply.tools_used,
+                }
+                yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ------------------------------------------------------------------ review --

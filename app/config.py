@@ -10,9 +10,7 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
 
-    #: Claude Opus 5 across all channels. If voice latency at low effort proves
-    #: too slow in production, that route -- and only that route -- drops to
-    #: claude-sonnet-5. Measure before changing.
+    #: Claude Opus 5 on the text channels.
     model: str = "claude-opus-5"
 
     supabase_url: str = ""
@@ -25,6 +23,10 @@ class Settings(BaseSettings):
     # --- voice (Vapi) ---
     vapi_api_key: str = ""
     vapi_secret: str = ""
+    #: Measured 2026-09-12 on a short spoken answer: Opus 3.1s, Sonnet 2.3s,
+    #: with the pause detector and the database on top. A caller notices every
+    #: one of those seconds; the difference in answer quality on "cât costă o
+    #: consultație" they do not.
     voice_model: str = "claude-sonnet-5"
     voice_id: str = "21m00Tcm4TlvDq8ikWAM"
 
@@ -43,6 +45,9 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8000"
 
     log_level: str = "INFO"
+
+    def model_for(self, channel: str) -> str:
+        return self.voice_model if channel == "voice" else self.model
 
     def effort_for(self, channel: str) -> str:
         """Voice trades depth for latency; text channels can afford more."""
