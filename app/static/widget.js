@@ -58,18 +58,28 @@
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: key, session: sid, message: text })
     }).then(function (res) {
-      var reader = res.body.getReader(), dec = new TextDecoder(), out = '';
+      if (!res.ok || !res.body) throw new Error('http ' + res.status);
+      var reader = res.body.getReader(), dec = new TextDecoder(), out = '', buf = '';
+      var TOOL = { find_available_slots: 'verific agenda…', book_appointment: 'notez programarea…',
+                   cancel_appointment: 'anulez programarea…', search_knowledge: 'caut în documente…' };
       target.textContent = '';
+      function handle(p) {
+        if (typeof p.delta === 'string') { out += p.delta; target.textContent = out; }
+        else if (p.tool && !out) { target.textContent = TOOL[p.tool] || 'o clipă…'; }
+        box.scrollTop = box.scrollHeight;
+      }
       (function pump() {
         return reader.read().then(function (r) {
-          if (r.done) return;
-          dec.decode(r.value, { stream: true }).split('\n\n').forEach(function (line) {
-            if (line.indexOf('data: ') !== 0) return;
-            try {
-              var p = JSON.parse(line.slice(6));
-              if (p.delta) { out += p.delta; target.textContent = out; box.scrollTop = box.scrollHeight; }
-            } catch (err) {}
+          // An SSE frame can arrive split across two reads. Buffer, and only
+          // parse what ends in a blank line; the tail waits for the next read.
+          buf += r.done ? '' : dec.decode(r.value, { stream: true });
+          var frames = buf.split('\n\n'); buf = r.done ? '' : frames.pop();
+          frames.forEach(function (frame) {
+            var line = frame.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })[0];
+            if (!line) return;
+            try { handle(JSON.parse(line.slice(5))); } catch (err) {}
           });
+          if (r.done) { if (!out) target.textContent = 'Momentan nu pot răspunde. Încercați din nou.'; return; }
           return pump();
         });
       })();

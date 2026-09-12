@@ -47,13 +47,18 @@ async def chat(request: Request, body: ChatIn):
         conversation_key=f"web:{body.session}",
     )
 
-    reply = await orchestrator.respond(ctx, body.message)
-
     async def stream():
-        # Chunked so the widget can type the answer out rather than blink it in.
-        for i in range(0, len(reply.text), 24):
-            yield f"data: {json.dumps({'delta': reply.text[i:i + 24]})}\n\n"
-        yield f"data: {json.dumps({'done': True, 'escalated': reply.escalated})}\n\n"
+        # The reply as the model writes it, so the visitor reads the first
+        # sentence while the last is still being generated; a tool call is
+        # announced so a look-up in the diary is a status line, not a silence.
+        async for event in orchestrator.respond_stream(ctx, body.message):
+            if event["type"] == "text":
+                yield f"data: {json.dumps({'delta': event['delta']}, ensure_ascii=False)}\n\n"
+            elif event["type"] == "tool":
+                yield f"data: {json.dumps({'tool': event['name']})}\n\n"
+            else:
+                reply = event["reply"]
+                yield f"data: {json.dumps({'done': True, 'escalated': reply.escalated})}\n\n"
 
     return StreamingResponse(
         stream(),
