@@ -79,6 +79,43 @@ webhooks route by `value.metadata.phone_number_id`.
 Every inbound POST is verified against `X-Hub-Signature-256` using
 `WHATSAPP_APP_SECRET`, and **fails closed** if that secret is unset.
 
+### The reminder is a template message
+
+WhatsApp allows free text only within 24 hours of the customer's last message.
+The confirmation goes out seconds after the booking and is fine; the reminder
+goes out the day before and is not. It is sent as a pre-approved **template**
+(`notify.reach_template`), with SMS/email carrying the rendered text instead.
+
+Every client registers this template in their own WhatsApp Business Account
+(Meta Business Suite → WhatsApp Manager → Message templates), **category
+Utility, language Romanian**, under the name in
+`businesses.whatsapp_reminder_template` (default `recepta_reminder`):
+
+```
+Bună ziua! Vă reamintim programarea la {{1}} pe {{2}}, ora {{3}}. Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {{4}}.
+```
+
+Sample values for the review form: `Clinica Aurora`, `17.09.2026`, `10:00`,
+`0745 100 200`. Approval usually takes minutes to a few hours. The body must
+match `REMINDER_TEMPLATE_BODY` in `app/events/handlers/automations.py`
+placeholder for placeholder — the parameters are sent positionally.
+
+## Onboarding a client
+
+There is no signup. The person onboarding the client runs:
+
+```bash
+PYTHONPATH=. .venv/bin/python -m scripts.onboard \
+  --name "Clinica Aurora" --email patron@aurora.ro --owner "Dr. Pop" \
+  --phone "0745 100 200" --address "Str. Florilor 12" --template template-clinica
+```
+
+It creates the Supabase Auth user (confirmed, password generated and printed
+once), the `businesses` row (the trigger seeds its automations, switched off),
+the owner `profiles` row, and copies the niche template's Knowledge Base as a
+starting point. It prints the dashboard login and the widget snippet. It
+refuses to run twice for the same email or slug; `--delete SLUG` undoes one.
+
 ## Setup
 
 ```bash

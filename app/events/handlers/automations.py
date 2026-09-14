@@ -43,6 +43,16 @@ async def _appointment(appointment_id: str):
     )
 
 
+#: The WhatsApp template every client registers with Meta under the name in
+#: `businesses.whatsapp_reminder_template` (category: utility, language: ro).
+#: Meta's placeholders are {{1}}…{{4}}; this is the same body with named
+#: fields, used to render the SMS/email fallback and the dashboard record.
+#: Keep the two in step: the parameters are sent positionally.
+REMINDER_TEMPLATE_BODY = (
+    "Bună ziua! Vă reamintim programarea la {name} pe {date}, ora {time}. "
+    "Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {phone}."
+)
+
 #: Nobody wants a reminder at two in the morning. The window is wider than the
 #: one for outbound calls in app/voice/outbound.py — a message can be read later,
 #: a ringing phone cannot be unrung.
@@ -168,11 +178,18 @@ async def send_reminder(business_id: str, payload: dict) -> None:
         return
 
     local = appointment["starts_at"].astimezone(ZoneInfo(business["timezone"]))
-    await notify.reach(
+    # The day before is outside WhatsApp's 24-hour window, so this goes as
+    # the approved template — see REMINDER_TEMPLATE_BODY for the text the
+    # client registers with Meta. The parameters here fill its placeholders,
+    # in order; `text` is the same message for SMS, email and the record.
+    contact_phone = business["phone"] or ""
+    await notify.reach_template(
         business_id,
         str(appointment["contact_id"]),
-        f"Vă reamintim programarea de mâine la {business['name']}, "
-        f"ora {local:%H:%M}. Dacă nu mai puteți ajunge, anunțați-ne.",
+        [business["name"], f"{local:%d.%m.%Y}", f"{local:%H:%M}", contact_phone],
+        REMINDER_TEMPLATE_BODY.format(
+            name=business["name"], date=f"{local:%d.%m.%Y}", time=f"{local:%H:%M}", phone=contact_phone
+        ),
         subject=f"Reminder — {business['name']}",
     )
     await bus.record_run(business_id, "appointment_reminder")

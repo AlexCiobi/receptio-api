@@ -84,6 +84,64 @@ async def _record(
     )
 
 
+async def send_whatsapp_template(
+    business_id: str, to: str, parameters: list[str]
+) -> bool:
+    """The business's approved reminder template, with these parameters."""
+    row = await db.fetchrow(
+        """
+        select whatsapp_phone_number_id, whatsapp_token,
+               whatsapp_reminder_template, whatsapp_template_language
+        from businesses where id = $1
+        """,
+        business_id,
+    )
+    if row is None or not row["whatsapp_phone_number_id"]:
+        logger.info("[mock WhatsApp template] %s: %s", to, parameters)
+        return True
+    client = WhatsAppClient(row["whatsapp_phone_number_id"], row["whatsapp_token"])
+    return await client.send_template(
+        to, row["whatsapp_reminder_template"], row["whatsapp_template_language"], parameters
+    )
+
+
+async def reach_template(
+    business_id: str,
+    contact_id: str,
+    parameters: list[str],
+    text: str,
+    subject: str = "",
+) -> bool:
+    """Like `reach`, for a message that may fall outside WhatsApp's 24h window.
+
+    On WhatsApp the approved template goes out with `parameters`; on SMS and
+    email `text` — the same message, rendered — goes out instead. `text` is
+    also what is recorded, so the dashboard shows words, not placeholders.
+    """
+    row = await db.fetchrow(
+        "select phone, email from contacts where id = $1 and business_id = $2",
+        contact_id,
+        business_id,
+    )
+    if row is None:
+        return False
+    if not row["phone"] and not row["email"]:
+        logger.info("contact %s has no way to be reached", contact_id)
+        await _record(business_id, contact_id, "none", text, subject)
+        return False
+
+    if row["phone"] and await send_whatsapp_template(business_id, row["phone"], parameters):
+        await _record(business_id, contact_id, "whatsapp", text, subject)
+        return True
+    if row["phone"] and await send_sms(row["phone"], text):
+        await _record(business_id, contact_id, "sms", text, subject)
+        return True
+    if row["email"] and await send_email(row["email"], subject or "Mesaj", text):
+        await _record(business_id, contact_id, "email", text, subject)
+        return True
+    return False
+
+
 async def reach(business_id: str, contact_id: str, text: str, subject: str = "") -> bool:
     """Send on whichever channel we actually have for this person.
 

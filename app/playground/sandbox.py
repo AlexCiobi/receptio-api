@@ -14,6 +14,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from app import db
+from app.tenancy import copy_knowledge_base
 
 logger = logging.getLogger(__name__)
 
@@ -73,42 +74,7 @@ async def create(template_slug: str, caller_phone: str | None, ip: str | None) -
     )
     new_id = row["id"]
 
-    await db.execute(
-        """
-        insert into kb_profile (business_id, greeting, hours, policies, escalation_sla, emergency_keywords)
-        select $2, greeting, hours, policies, escalation_sla, emergency_keywords
-        from kb_profile where business_id = $1
-        """,
-        template["id"],
-        new_id,
-    )
-    await db.execute(
-        """
-        insert into kb_services (business_id, name, description, duration_min, price_display, active, sort_order)
-        select $2, name, description, duration_min, price_display, active, sort_order
-        from kb_services where business_id = $1
-        """,
-        template["id"],
-        new_id,
-    )
-    await db.execute(
-        """
-        insert into kb_staff (business_id, name, role, specialties, active)
-        select $2, name, role, specialties, active
-        from kb_staff where business_id = $1
-        """,
-        template["id"],
-        new_id,
-    )
-    await db.execute(
-        """
-        insert into kb_faqs (business_id, question, answer, category, active, sort_order)
-        select $2, question, answer, category, active, sort_order
-        from kb_faqs where business_id = $1
-        """,
-        template["id"],
-        new_id,
-    )
+    await copy_knowledge_base(str(template["id"]), str(new_id))
 
     # The insert trigger seeded the rows switched off, as for any business.
     await db.execute(

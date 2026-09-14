@@ -38,6 +38,11 @@ def _chunk(text: str, limit: int = MAX_BODY) -> list[str]:
     return chunks
 
 
+def _template_param(value: str) -> str:
+    """Meta refuses newlines, tabs and runs of 4+ spaces inside a parameter."""
+    return " ".join(str(value).split())
+
+
 class WhatsAppClient:
     def __init__(self, phone_number_id: str, token: str | None) -> None:
         self._phone_number_id = phone_number_id
@@ -65,6 +70,40 @@ class WhatsAppClient:
             if not ok:
                 return False
         return True
+
+    async def send_template(
+        self, to: str, name: str, language: str, parameters: list[str]
+    ) -> bool:
+        """Send a pre-approved template with positional body parameters.
+
+        The only way to reach someone more than 24 hours after their last
+        message. Meta substitutes {{1}}, {{2}}, … in the approved body with
+        `parameters`, in order. Parameters may not contain newlines or more
+        than four consecutive spaces; Meta rejects the message otherwise.
+        """
+        if not self._configured:
+            logger.info("[MOCK WhatsApp template] to %s: %s %s", to, name, parameters)
+            return True
+
+        return await self._post(
+            {
+                "messaging_product": "whatsapp",
+                "to": to,
+                "type": "template",
+                "template": {
+                    "name": name,
+                    "language": {"code": language},
+                    "components": [
+                        {
+                            "type": "body",
+                            "parameters": [
+                                {"type": "text", "text": _template_param(p)} for p in parameters
+                            ],
+                        }
+                    ],
+                },
+            }
+        )
 
     async def mark_read(self, message_id: str) -> None:
         if not self._configured:
