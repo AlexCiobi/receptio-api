@@ -77,8 +77,12 @@ async def build_assistant(business_id: str) -> dict:
             "language": "ro-RO",
         },
         # How long a pause ends the caller's turn. Shorter is snappier and
-        # interrupts people who think mid-sentence; this is the middle.
-        "startSpeakingPlan": {"waitSeconds": 0.6},
+        # interrupts people who think mid-sentence; 0.4 is Vapi's default.
+        "startSpeakingPlan": {"waitSeconds": 0.4},
+        # A single word ("îhm", "da") while the receptionist talks is not an
+        # interruption. Two are. The first real calls lost their answer to a
+        # "mă auziți?" said into the quiet.
+        "stopSpeakingPlan": {"numWords": 2, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
         "silenceTimeoutSeconds": 20,
         "maxDurationSeconds": 600,
         "endCallPhrases": ["la revedere", "o zi bună", "mulțumesc, la revedere"],

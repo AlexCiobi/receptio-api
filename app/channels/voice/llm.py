@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import json
 import logging
+import random
 import time
 from typing import Any
 
@@ -39,11 +40,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/voice/llm", tags=["voice"])
 
-#: If nothing has been said this long into a turn, this is said. A price
-#: question streams its first word well inside the limit and never hears it;
-#: a diary look-up would otherwise be three seconds of dead air.
-FILLER_AFTER_S = 1.5
-FILLER = "Un moment. "
+#: If nothing has been said this long into a turn, something is. The first
+#: real callers asked "mă auziți?" after about two seconds of quiet, and that
+#: question interrupts the answer that was on its way — so the quiet has to
+#: end well before that. The model's first token takes ~1.2s on its own; this
+#: fires first on nearly every turn, which is why there are several phrasings.
+FILLER_AFTER_S = 0.4
+FILLERS = ("Da, o clipă. ", "Un moment, vă rog. ", "Imediat. ", "Da, verific. ")
 
 #: What the caller hears the moment the model reaches for a tool, so a diary
 #: look-up is a sentence and not a silence. Only when the model has not
@@ -146,7 +149,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     event = await asyncio.wait_for(queue.get(), timeout=None if spoken else FILLER_AFTER_S)
                 except asyncio.TimeoutError:
                     spoken = True
-                    yield _chunk(chunk_id, model_name, {"content": FILLER})
+                    yield _chunk(chunk_id, model_name, {"content": random.choice(FILLERS)})
                     continue
                 if event is DONE:
                     break
