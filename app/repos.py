@@ -54,6 +54,25 @@ class BusinessRepo:
         )
 
 
+class DedupRepo:
+    """Have we already handled this provider message id?
+
+    Meta retries a webhook it thinks was slow, and the retry carries the same
+    message id. One row per id, with a timestamp so old ones can be swept.
+    """
+
+    async def seen(self, provider_message_id: str) -> bool:
+        inserted = await db.fetchval(
+            """
+            insert into inbound_dedup (provider_message_id) values ($1)
+            on conflict (provider_message_id) do nothing
+            returning 1
+            """,
+            provider_message_id,
+        )
+        return inserted is None
+
+
 class KnowledgeBaseRepo:
     """Assembles the single source of truth every channel reads from."""
 

@@ -120,15 +120,18 @@ async def _handle(
             logger.warning("no business for phone_number_id=%s", phone_number_id)
             return
 
+        # asyncpg rows are mappings, not objects: `business.id` raised, the
+        # exception was caught and logged, and every WhatsApp message in the
+        # product's history was acknowledged to Meta and then dropped.
         ctx = ChannelContext(
-            business_id=business.id,
+            business_id=str(business["id"]),
             channel=Channel.WHATSAPP,
             conversation_key=from_number,
             contact_name=profile_name,
             contact_phone=from_number,
         )
 
-        client = WhatsAppClient(phone_number_id, business.whatsapp_token)
+        client = WhatsAppClient(phone_number_id, business["whatsapp_token"])
         await client.mark_read(message_id)
 
         reply = await orchestrator.respond(ctx, text)

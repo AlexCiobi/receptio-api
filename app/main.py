@@ -31,6 +31,7 @@ from app.repos import (
     BusinessRepo,
     CallRepo,
     ContactRepo,
+    DedupRepo,
     ConversationRepo,
     InternalBooking,
     KnowledgeBaseRepo,
@@ -52,6 +53,7 @@ class Repos:
         self.conversations = ConversationRepo()
         self.contacts = ContactRepo()
         self.calls = CallRepo()
+        self.dedup = DedupRepo()
 
 
 @asynccontextmanager
