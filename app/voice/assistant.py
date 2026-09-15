@@ -68,6 +68,11 @@ async def build_assistant(business_id: str) -> dict:
             "model": "eleven_turbo_v2_5",
             "stability": 0.5,
             "similarityBoost": 0.75,
+            # Vapi sends text to the voice in chunks of at least this many
+            # characters, 30 by default. Our filler ("Da, verific.") is twelve,
+            # so it sat in the buffer until the whole answer arrived and the
+            # caller heard six seconds of nothing, then everything at once.
+            "chunkPlan": {"enabled": True, "minCharacters": 8},
         },
         # Azure over Deepgram for Romanian: the first real calls through
         # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as
