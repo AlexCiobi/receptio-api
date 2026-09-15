@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     twilio_token: str = ""
     twilio_from: str = ""
     resend_api_key: str = ""
-    email_from: str = "Recepta <noreply@recepta.ro>"
+    email_from: str = "Receptio <noreply@receptio.ro>"
 
     # --- google calendar ---
     google_client_id: str = ""

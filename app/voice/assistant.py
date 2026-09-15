@@ -47,7 +47,7 @@ async def build_assistant(business_id: str) -> dict:
     greeting = kb.greeting or f"Bună ziua, ați sunat la {kb.name}. Cu ce vă pot ajuta?"
 
     return {
-        "name": f"Recepta — {kb.name}",
+        "name": f"Receptio — {kb.name}",
         "firstMessage": greeting,
         # Let the caller speak first only if they want to; the greeting goes out
         # immediately, which is what a person expects when a phone is answered.

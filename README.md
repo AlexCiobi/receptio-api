@@ -1,4 +1,4 @@
-# Recepta API — the shared brain
+# Receptio API — the shared brain
 
 One orchestration layer behind three channels: phone (Vapi), WhatsApp (Meta
 Cloud API), and the website widget. Voice, WhatsApp and web chat are thin

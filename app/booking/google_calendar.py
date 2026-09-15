@@ -147,7 +147,7 @@ class GoogleCalendarBooking:
                 headers={"Authorization": f"Bearer {token}"},
                 json={
                     "summary": f"{service or 'Programare'} — {contact['name'] or 'client'}",
-                    "description": f"Telefon: {contact['phone'] or '-'}\nPrin Recepta.",
+                    "description": f"Telefon: {contact['phone'] or '-'}\nPrin Receptio.",
                     "start": {"dateTime": starts_at.isoformat()},
                     "end": {
                         "dateTime": (starts_at + timedelta(minutes=minutes)).isoformat()

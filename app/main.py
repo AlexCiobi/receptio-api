@@ -1,4 +1,4 @@
-"""Recepta API entry point."""
+"""Receptio API entry point."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
     await db.disconnect()
 
 
-app = FastAPI(title="Recepta API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Receptio API", version="0.1.0", lifespan=lifespan)
 
 # The widget is meant to be embedded on any client's website, so the browser
 # preflights its POST and any origin has to be allowed. That is not a hole: the

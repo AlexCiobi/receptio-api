@@ -157,7 +157,7 @@ async def onboard(args: argparse.Namespace) -> None:
         print(f"  parolă:  {password}   (generată acum; nu e salvată nicăieri)")
         print()
         print("Chat pe site — o linie în pagina lor:")
-        print(f'  <script src="{api_base}/widget/embed.js" data-recepta-key="{widget_key}"></script>')
+        print(f'  <script src="{api_base}/widget/embed.js" data-receptio-key="{widget_key}"></script>')
         print()
         print("De completat împreună cu patronul, în dashboard → Baza de cunoștințe:")
         print("  program, servicii cu prețuri și durate, echipa, întrebări frecvente, politici.")
