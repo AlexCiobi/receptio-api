@@ -124,3 +124,16 @@ def test_filler_only_on_lookup_turns_and_rationed() -> None:
     assert llm._filler_allowed(call, "Și vineri dimineață?") is True, "three turns later"
     assert llm._filler_allowed(call, "Mulțumesc, o seară frumoasă!") is False
     assert llm._filler_allowed("other-call", "Vreau să anulez programarea") is True
+
+
+def test_goodbyes_never_get_a_filler() -> None:
+    for text in (
+        "Mulțumesc, o seară plăcută!",
+        "O seară frumoasă, la revedere.",
+        "Nu, atât, mulțumesc.",
+        "Bine, o zi bună!",
+        "Mersi mult, pa.",
+    ):
+        assert llm._needs_lookup(text) is False, text
+    for text in ("Aveți liber mâine seara?", "Vreau o programare joi", "Când aveți loc?", "Aș vrea să anulez"):
+        assert llm._needs_lookup(text) is True, text

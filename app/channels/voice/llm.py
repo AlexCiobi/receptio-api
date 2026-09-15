@@ -53,15 +53,25 @@ FILLERS = ("Da, o clipă. ", "Un moment, vă rog. ", "Da, verific. ")
 #: which the model starts within about a second and a half.
 FILLER_EVERY_N_TURNS = 3
 _LOOKUP_WORDS = (
-    "program", "rezerv", "liber", "disponib", "loc ", "locuri", "anul", "mut", "reprogram",
-    "mâine", "maine", "poimâine", "poimaine", "luni", "marți", "marti", "miercuri", "joi",
-    "vineri", "sâmbătă", "sambata", "duminică", "duminica", "săptămâna", "saptamana",
-    "ora ", "dimineaț", "dimineat", "după-amiaz", "dupa-amiaz", "seara", "seară", "când", "cand",
+    "program", "rezerv", "liber", "disponib", " loc ", "locuri", "anul", "reprogram", "mut ",
+    "mâine", "maine", "poimâine", "poimaine", "luni ", "marți", "marti", "miercuri", "joi ",
+    "vineri", "sâmbătă", "sambata", "duminică", "duminica", "săptămâna", "saptamana", "când", "cand ",
+)
+
+#: A goodbye or a thank-you never needs a look-up, whatever else is in it —
+#: "o seară plăcută" contains "seară", and a caller heard "Un moment" in reply
+#: to it. These win over the list above.
+_CLOSING_WORDS = (
+    "la revedere", "revedere", "o zi bun", "o zi frumoas", "o zi plăcut", "o zi placut",
+    "o seară", "o seara", "seară bun", "seara bun", "seară plăcut", "seara placut", "seară frumoas", "seara frumoas",
+    "mulțumesc", "multumesc", "mersi", "pa ", "atât", "atat", "asta e tot", "asta-i tot", "toate cele", "numai bine",
 )
 
 
 def _needs_lookup(text: str) -> bool:
-    t = " " + text.lower() + " "
+    t = " " + text.lower().strip() + " "
+    if any(w in t for w in _CLOSING_WORDS):
+        return False
     return any(w in t for w in _LOOKUP_WORDS)
 
 
