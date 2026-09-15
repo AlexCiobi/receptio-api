@@ -151,14 +151,16 @@ def _spoken(name: str, data: dict) -> str:
     status = data.get("status")
 
     if name == "find_available_slots" and status == "ok":
-        slots = data.get("slots") or []
-        if not slots:
+        days = data.get("days") or []
+        if not days:
             return "Nu am găsit intervale libere în perioada cerută."
-        readable = []
-        for s in slots[:4]:
-            when = datetime.fromisoformat(s["starts_at"])
-            readable.append(when.strftime("%d.%m ora %H:%M"))
-        return "Intervale libere: " + ", ".join(readable) + "."
+        parts = []
+        for d in days[:3]:
+            ranges = ", ".join(
+                f"{r['from']}–{r['until']}" + (f" cu {r['staff']}" if r.get("staff") else "") for r in d["free"]
+            )
+            parts.append(f"{d['weekday']} {d['date'][8:]}.{d['date'][5:7]}: {ranges}")
+        return "Liber: " + "; ".join(parts) + "."
 
     if name == "book_appointment":
         if status == "ok":

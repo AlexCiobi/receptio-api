@@ -43,9 +43,11 @@ def build_tools(kb: KnowledgeBase) -> list[dict[str, Any]]:
         {
             "name": FIND_SLOTS,
             "description": (
-                "Verifică intervalele libere pentru o programare. Folosește "
-                "întotdeauna această unealtă înainte de a propune o oră clientului. "
-                "Nu inventa niciodată disponibilitate."
+                "Verifică disponibilitatea pentru o programare: întoarce, pe zile, "
+                "plajele de ore de început libere (din 30 în 30 de minute), pe coleg. "
+                "Folosește-o întotdeauna înainte de a propune o oră. Dacă clientul "
+                "vrea altă zi sau altă parte a zilei, apeleaz-o din nou cu `earliest` "
+                "potrivit. Nu inventa niciodată disponibilitate."
             ),
             "input_schema": {
                 "type": "object",
@@ -242,19 +244,14 @@ class ToolDispatcher:
             )
             if when.tzinfo is None:
                 when = when.replace(tzinfo=self._tz)
+            # Three days' worth of half-hour starts, then folded into ranges.
+            # The first eight slots alone read as "only mornings are free" —
+            # a caller asked for the evening and was told, wrongly, there was
+            # none.
             slots = await self._booking.find_slots(
-                self._ctx.business_id, self._service_id(args.get("service")), when
+                self._ctx.business_id, self._service_id(args.get("service")), when, limit=72
             )
-            return {
-                "status": "ok",
-                "slots": [
-                    {
-                        "starts_at": slot.starts_at.isoformat(),
-                        "staff_name": slot.staff_name,
-                    }
-                    for slot in slots
-                ],
-            }
+            return {"status": "ok", **_fold_slots(slots, self._tz)}
 
         if name == BOOK:
             contact_id = await self._ensure_contact(
@@ -307,3 +304,38 @@ class ToolDispatcher:
             }
 
         return {"status": "error", "message": f"Unealtă necunoscută: {name}"}
+
+
+_WEEKDAYS_RO = ["luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"]
+
+
+def _fold_slots(slots: list, tz: ZoneInfo) -> dict[str, Any]:
+    """Turn a list of half-hour starts into per-day ranges the model can say.
+
+    `{"days": [{"date": "2026-09-16", "weekday": "miercuri", "free": [{"from":
+    "09:00", "until": "18:30", "staff": "Dr. Ionescu"}]}]}` — `until` is the
+    last start time available, and starts are every 30 minutes in between.
+    """
+    days: dict[str, dict[str, Any]] = {}
+    runs: dict[tuple[str, str | None], dict[str, Any]] = {}
+    for slot in slots:
+        local = slot.starts_at.astimezone(tz)
+        date = local.strftime("%Y-%m-%d")
+        key = (date, slot.staff_name)
+        run = runs.get(key)
+        if run and (local - run["_last"]).total_seconds() <= 30 * 60:
+            run["until"] = local.strftime("%H:%M")
+            run["_last"] = local
+            continue
+        run = {"from": local.strftime("%H:%M"), "until": local.strftime("%H:%M"), "staff": slot.staff_name, "_last": local}
+        runs[key] = run
+        day = days.setdefault(date, {"date": date, "weekday": _WEEKDAYS_RO[local.weekday()], "free": []})
+        day["free"].append(run)
+    for day in days.values():
+        for run in day["free"]:
+            run.pop("_last", None)
+    return {
+        "days": list(days.values()),
+        "note": "Ore de început disponibile, din 30 în 30 de minute, de la «from» până la «until» inclusiv. "
+        "Pentru book_appointment trimite starts_at ca data + ora aleasă, ex. 2026-09-16T17:00.",
+    }
