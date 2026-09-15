@@ -145,10 +145,12 @@ def build_system_prompt(kb: KnowledgeBase, channel: Channel) -> list[dict]:
             "afacerii ca introducere: răspunde direct la ce spune clientul."
         )
     else:
+        # The stored greeting is the one spoken when the phone is answered
+        # ("ați sunat la…"). Read on WhatsApp it is nonsense — the first real
+        # message got it verbatim — so here the model writes its own.
         greeting_rule = (
-            f'La primul mesaj salută exact așa: "{kb.greeting}"'
-            if kb.greeting
-            else "La primul mesaj salută scurt, menționând numele afacerii."
+            f"La primul mesaj salută scurt, în scris, menționând numele afacerii "
+            f"({kb.name}). Nu spune „ați sunat” — clientul a scris, nu a sunat."
         )
 
     escalation = kb.escalation_sla or "revenim cât putem de repede"

@@ -118,3 +118,4 @@ def test_channels_that_greet_first_tell_the_model_not_to_greet_again() -> None:
         assert "La primul mesaj salută" not in text
     whatsapp = "\n".join(b["text"] for b in build_system_prompt(kb, Channel.WHATSAPP))
     assert "La primul mesaj salută" in whatsapp
+    assert "ați sunat" in whatsapp and "Nu spune" in whatsapp, "the phone opener must not be reused in writing"
