@@ -48,6 +48,13 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 FILLER_AFTER_S = 0.4
 FILLERS = ("Da, o clipă. ", "Un moment, vă rog. ", "Imediat. ", "Da, verific. ")
 
+#: Vapi accumulates LLM text before handing it to the voice, so a short filler
+#: sat in its buffer until the whole answer arrived and the caller heard six
+#: seconds of nothing, then everything at once — timed on real calls. This tag
+#: is Vapi's documented way to say "speak what you have, now". It needs
+#: `voice.chunkPlan.enabled`, which the assistant sets.
+FLUSH = " <flush /> "
+
 #: What the caller hears the moment the model reaches for a tool, so a diary
 #: look-up is a sentence and not a silence. Only when the model has not
 #: already said something itself in this turn.
@@ -149,7 +156,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     event = await asyncio.wait_for(queue.get(), timeout=None if spoken else FILLER_AFTER_S)
                 except asyncio.TimeoutError:
                     spoken = True
-                    yield _chunk(chunk_id, model_name, {"content": random.choice(FILLERS)})
+                    yield _chunk(chunk_id, model_name, {"content": random.choice(FILLERS) + FLUSH})
                     continue
                 if event is DONE:
                     break
@@ -164,7 +171,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     bridge = BRIDGE.get(event["name"])
                     if bridge:
                         spoken = True
-                        yield _chunk(chunk_id, model_name, {"content": bridge})
+                        yield _chunk(chunk_id, model_name, {"content": bridge + FLUSH})
         finally:
             if not task.done():
                 task.cancel()

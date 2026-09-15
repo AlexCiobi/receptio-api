@@ -77,7 +77,7 @@ def test_turn_is_streamed_in_openai_shape_with_a_bridge(client: TestClient) -> N
     frames = _frames(r.text)
     assert frames[-1] == "[DONE]"
     deltas = [f["choices"][0]["delta"].get("content", "") for f in frames[:-1]]
-    assert "".join(deltas) == "O clipă, verific agenda. Avem loc luni la nouă."
+    assert "".join(deltas) == "O clipă, verific agenda.  <flush /> Avem loc luni la nouă."
     assert frames[-2]["choices"][0]["finish_reason"] == "stop"
     assert all(f["object"] == "chat.completion.chunk" for f in frames[:-1])
 
