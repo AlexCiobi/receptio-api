@@ -92,13 +92,14 @@ Utility, language Romanian**, under the name in
 `businesses.whatsapp_reminder_template` (default `recepta_reminder`):
 
 ```
-Bună ziua! Vă reamintim programarea la {{1}} pe {{2}}, ora {{3}}. Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {{4}}.
+Bună ziua! Vă reamintim programarea la {{1}} pe {{2}}, ora {{3}}. Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {{4}}. Vă mulțumim!
 ```
 
 Sample values for the review form: `Clinica Aurora`, `17.09.2026`, `10:00`,
 `0745 100 200`. Approval usually takes minutes to a few hours. The body must
 match `REMINDER_TEMPLATE_BODY` in `app/events/handlers/automations.py`
-placeholder for placeholder — the parameters are sent positionally.
+placeholder for placeholder — the parameters are sent positionally. (Meta
+rejects a body that ends on a variable, hence the closing "Vă mulțumim!".)
 
 ## Onboarding a client
 

@@ -50,7 +50,7 @@ async def _appointment(appointment_id: str):
 #: Keep the two in step: the parameters are sent positionally.
 REMINDER_TEMPLATE_BODY = (
     "Bună ziua! Vă reamintim programarea la {name} pe {date}, ora {time}. "
-    "Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {phone}."
+    "Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {phone}. Vă mulțumim!"
 )
 
 #: Nobody wants a reminder at two in the morning. The window is wider than the
