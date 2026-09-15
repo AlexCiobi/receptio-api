@@ -77,7 +77,9 @@ def test_turn_is_streamed_in_openai_shape_with_a_bridge(client: TestClient) -> N
     frames = _frames(r.text)
     assert frames[-1] == "[DONE]"
     deltas = [f["choices"][0]["delta"].get("content", "") for f in frames[:-1]]
-    assert "".join(deltas) == "O clipă, verific agenda.  <flush /> Avem loc luni la nouă."
+    joined = "".join(deltas)
+    assert joined.endswith(" <flush /> Avem loc luni la nouă."), joined
+    assert joined.split(" <flush />")[0].strip() in {b.strip() for b in llm.BRIDGE["find_available_slots"]}
     assert frames[-2]["choices"][0]["finish_reason"] == "stop"
     assert all(f["object"] == "chat.completion.chunk" for f in frames[:-1])
 
@@ -110,3 +112,15 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"] == {"provider": "azure", "language": "ro-RO"}
     assert "tool-calls" not in a["serverMessages"]
+
+
+def test_filler_only_on_lookup_turns_and_rationed() -> None:
+    llm._turns.clear()
+    llm._last_filler_turn.clear()
+    call = "call-ration"
+    assert llm._filler_allowed(call, "Vreau o programare mâine") is True
+    assert llm._filler_allowed(call, "Cât durează detartrajul?") is False, "not a look-up"
+    assert llm._filler_allowed(call, "Aveți liber joi?") is False, "too soon after the last one"
+    assert llm._filler_allowed(call, "Și vineri dimineață?") is True, "three turns later"
+    assert llm._filler_allowed(call, "Mulțumesc, o seară frumoasă!") is False
+    assert llm._filler_allowed("other-call", "Vreau să anulez programarea") is True

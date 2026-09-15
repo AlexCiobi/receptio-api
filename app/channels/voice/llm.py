@@ -40,13 +40,52 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/voice/llm", tags=["voice"])
 
-#: If nothing has been said this long into a turn, something is. The first
-#: real callers asked "mă auziți?" after about two seconds of quiet, and that
-#: question interrupts the answer that was on its way — so the quiet has to
-#: end well before that. The model's first token takes ~1.2s on its own; this
-#: fires first on nearly every turn, which is why there are several phrasings.
+#: If nothing has been said this long into a turn that looks like it needs a
+#: look-up, something is. The first real callers asked "mă auziți?" after two
+#: seconds of quiet, and that question interrupted the answer on its way.
 FILLER_AFTER_S = 0.4
-FILLERS = ("Da, o clipă. ", "Un moment, vă rog. ", "Imediat. ", "Da, verific. ")
+FILLERS = ("Da, o clipă. ", "Un moment, vă rog. ", "Da, verific. ")
+
+#: A filler on every turn is its own kind of rude — one caller heard
+#: "Imediat" six times in seven turns, once in reply to "o seară frumoasă".
+#: So: only on turns whose words ask for a look-up, and at most once in this
+#: many turns of one call. Plain questions and goodbyes get the answer itself,
+#: which the model starts within about a second and a half.
+FILLER_EVERY_N_TURNS = 3
+_LOOKUP_WORDS = (
+    "program", "rezerv", "liber", "disponib", "loc ", "locuri", "anul", "mut", "reprogram",
+    "mâine", "maine", "poimâine", "poimaine", "luni", "marți", "marti", "miercuri", "joi",
+    "vineri", "sâmbătă", "sambata", "duminică", "duminica", "săptămâna", "saptamana",
+    "ora ", "dimineaț", "dimineat", "după-amiaz", "dupa-amiaz", "seara", "seară", "când", "cand",
+)
+
+
+def _needs_lookup(text: str) -> bool:
+    t = " " + text.lower() + " "
+    return any(w in t for w in _LOOKUP_WORDS)
+
+
+#: Per-call turn counters, so the filler can be rationed. Calls are short and
+#: few; the dict is trimmed so a long-running process does not grow it forever.
+_turns: dict[str, int] = {}
+_last_filler_turn: dict[str, int] = {}
+
+
+def _filler_allowed(call_id: str, text: str) -> bool:
+    turn = _turns.get(call_id, 0) + 1
+    _turns[call_id] = turn
+    if len(_turns) > 2000:
+        for key in list(_turns)[:1000]:
+            _turns.pop(key, None)
+            _last_filler_turn.pop(key, None)
+    if not _needs_lookup(text):
+        return False
+    last = _last_filler_turn.get(call_id)
+    if last is not None and turn - last < FILLER_EVERY_N_TURNS:
+        return False
+    _last_filler_turn[call_id] = turn
+    return True
+
 
 #: Vapi accumulates LLM text before handing it to the voice, so a short filler
 #: sat in its buffer until the whole answer arrived and the caller heard six
@@ -59,10 +98,10 @@ FLUSH = " <flush /> "
 #: look-up is a sentence and not a silence. Only when the model has not
 #: already said something itself in this turn.
 BRIDGE = {
-    "find_available_slots": "O clipă, verific agenda. ",
-    "book_appointment": "Un moment, notez programarea. ",
-    "cancel_appointment": "Un moment, anulez programarea. ",
-    "search_knowledge": "O clipă, verific. ",
+    "find_available_slots": ("Verific agenda. ", "Să văd ce avem liber. ", "O clipă, mă uit în agendă. "),
+    "book_appointment": ("Notez programarea. ", "O clipă, o trec în agendă. "),
+    "cancel_appointment": ("Un moment, anulez programarea. ",),
+    "search_knowledge": ("O clipă, verific. ",),
 }
 
 
@@ -127,6 +166,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(empty(), media_type="text/event-stream")
 
+    filler_ok = _filler_allowed(ctx.conversation_key, text)
+
     async def stream():
         spoken = False
         yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ""})
@@ -153,7 +194,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
                 # Silence on a phone is the one thing a caller cannot read.
                 # If the model has said nothing after a beat, say something.
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=None if spoken else FILLER_AFTER_S)
+                    wait = FILLER_AFTER_S if (filler_ok and not spoken) else None
+                    event = await asyncio.wait_for(queue.get(), timeout=wait)
                 except asyncio.TimeoutError:
                     spoken = True
                     yield _chunk(chunk_id, model_name, {"content": random.choice(FILLERS) + FLUSH})
@@ -171,7 +213,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     bridge = BRIDGE.get(event["name"])
                     if bridge:
                         spoken = True
-                        yield _chunk(chunk_id, model_name, {"content": bridge + FLUSH})
+                        yield _chunk(chunk_id, model_name, {"content": random.choice(bridge) + FLUSH})
         finally:
             if not task.done():
                 task.cancel()
