@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.core.orchestrator import Orchestrator
-from app.core.prompt import build_system_prompt
+from app.channels.voice.llm import llm_url
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext
 from app.repos import KnowledgeBaseRepo
@@ -43,9 +43,6 @@ async def build_assistant(business_id: str) -> dict:
     """
     kb = await KnowledgeBaseRepo().get(business_id)
 
-    blocks = build_system_prompt(kb, Channel.VOICE)
-    system = "\n\n".join(b["text"] for b in blocks)
-
     now = datetime.now(ZoneInfo(kb.timezone))
     greeting = kb.greeting or f"Bună ziua, ați sunat la {kb.name}. Cu ce vă pot ajuta?"
 
@@ -55,13 +52,15 @@ async def build_assistant(business_id: str) -> dict:
         # Let the caller speak first only if they want to; the greeting goes out
         # immediately, which is what a person expects when a phone is answered.
         "firstMessageMode": "assistant-speaks-first",
+        # The model runs on our side, through the same orchestrator as every
+        # other channel. Vapi POSTs the transcript to this URL and streams the
+        # answer to the caller. See app/channels/voice/llm.py for why.
         "model": {
-            "provider": "anthropic",
-            "model": settings.voice_model,
-            "temperature": 0.3,
-            "maxTokens": 300,
-            "messages": [{"role": "system", "content": system}],
-            "tools": [_to_vapi_tool(t) for t in build_tools(kb)],
+            "provider": "custom-llm",
+            "url": llm_url(business_id),
+            "model": "recepta-voice",
+            # The real prompt is built on our side per turn; Vapi never sees it.
+            "messages": [{"role": "system", "content": f"Recepționer {kb.name}."}],
         },
         "voice": {
             "provider": "11labs",
@@ -70,19 +69,22 @@ async def build_assistant(business_id: str) -> dict:
             "stability": 0.5,
             "similarityBoost": 0.75,
         },
+        # Azure over Deepgram for Romanian: the first real calls through
+        # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as
+        # "mine". No model answers well to that.
         "transcriber": {
-            "provider": "deepgram",
-            "model": "nova-2",
-            # Romanian first; Deepgram falls back on its own for other speech.
-            "language": "ro",
+            "provider": "azure",
+            "language": "ro-RO",
         },
+        # How long a pause ends the caller's turn. Shorter is snappier and
+        # interrupts people who think mid-sentence; this is the middle.
+        "startSpeakingPlan": {"waitSeconds": 0.6},
         "silenceTimeoutSeconds": 20,
         "maxDurationSeconds": 600,
         "endCallPhrases": ["la revedere", "o zi bună", "mulțumesc, la revedere"],
         "backgroundSound": "off",
         "server": {"url": settings.public_url + "/webhooks/vapi"},
         "serverMessages": [
-            "tool-calls",
             "end-of-call-report",
             "status-update",
         ],
@@ -115,7 +117,7 @@ async def run_tool(
         kb=kb,
         booking=deps.booking,
         search=deps.retrieval.search,
-        ensure_contact=lambda person: deps.contacts.ensure(ctx, person),
+        ensure_contact=lambda name, phone: deps.contacts.ensure(ctx, name, phone),
     )
 
     payload = await dispatcher.dispatch(name, args)

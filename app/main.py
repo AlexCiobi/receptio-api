@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import db
+from app.channels.voice.llm import router as voice_llm_router
 from app.channels.voice.router import router as voice_router
 from app.channels.web.router import router as web_router
 from app.channels.whatsapp.router import router as whatsapp_router
@@ -109,6 +110,7 @@ app.add_middleware(
 
 app.include_router(whatsapp_router)
 app.include_router(voice_router)
+app.include_router(voice_llm_router)
 app.include_router(web_router)
 app.include_router(playground_router)
 

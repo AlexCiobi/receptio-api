@@ -1,0 +1,112 @@
+"""Vapi gets the phone's words from our orchestrator, in OpenAI's shape.
+
+The URL is the credential: business id plus an HMAC of it under VAPI_SECRET.
+A wrong token is a 403 before anything is read. A good one streams the reply
+as chat.completion.chunk events and ends with [DONE], and a tool call the
+model reaches for is voiced as a bridge sentence rather than a silence.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.channels.voice import llm
+from app.config import settings
+from app.models.conversation import Reply
+
+
+class _Orchestrator:
+    def __init__(self) -> None:
+        self.seen = []
+
+    async def respond_stream(self, ctx, text):
+        self.seen.append((ctx, text))
+        yield {"type": "tool", "name": "find_available_slots"}
+        yield {"type": "text", "delta": "Avem loc "}
+        yield {"type": "text", "delta": "luni la nouă."}
+        yield {"type": "done", "reply": Reply(text="Avem loc luni la nouă.", tools_used=["find_available_slots"])}
+
+
+@pytest.fixture()
+def client(monkeypatch) -> TestClient:
+    monkeypatch.setattr(settings, "vapi_secret", "test-secret")
+    monkeypatch.setattr(settings, "public_url", "https://api.example")
+    import app.main as main_module
+
+    importlib.reload(main_module)
+    main_module.app.state.orchestrator = _Orchestrator()
+    return TestClient(main_module.app)
+
+
+def _frames(text: str) -> list[dict | str]:
+    out = []
+    for frame in text.strip().split("\n\n"):
+        data = frame.split("data: ", 1)[1]
+        out.append("[DONE]" if data == "[DONE]" else json.loads(data))
+    return out
+
+
+def test_wrong_token_is_refused(client: TestClient) -> None:
+    r = client.post("/voice/llm/b1/not-the-token/chat/completions", json={"messages": []})
+    assert r.status_code == 403
+
+
+def test_turn_is_streamed_in_openai_shape_with_a_bridge(client: TestClient) -> None:
+    url = llm.llm_url("b1")
+    assert url.startswith("https://api.example/voice/llm/b1/")
+    r = client.post(
+        url.replace("https://api.example", "") + "/chat/completions",
+        json={
+            "model": "recepta-voice",
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": "Recepționer."},
+                {"role": "assistant", "content": "Bună ziua."},
+                {"role": "user", "content": "Vreau un detartraj luni."},
+            ],
+            "call": {"id": "call-42", "customer": {"number": "+40700000001"}},
+        },
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+
+    frames = _frames(r.text)
+    assert frames[-1] == "[DONE]"
+    deltas = [f["choices"][0]["delta"].get("content", "") for f in frames[:-1]]
+    assert "".join(deltas) == "O clipă, verific agenda. Avem loc luni la nouă."
+    assert frames[-2]["choices"][0]["finish_reason"] == "stop"
+    assert all(f["object"] == "chat.completion.chunk" for f in frames[:-1])
+
+    ctx, text = client.app.state.orchestrator.seen[0]
+    assert text == "Vreau un detartraj luni."
+    assert ctx.conversation_key == "call-42"
+    assert ctx.contact_phone == "+40700000001"
+    assert ctx.channel == "voice"
+
+
+def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
+    """The assistant Vapi receives runs its model on our side, with no prompt in it."""
+    import asyncio
+
+    from app.models.kb import KnowledgeBase
+    from app.voice import assistant as mod
+
+    class _KB:
+        async def get(self, business_id):
+            return KnowledgeBase(business_id=business_id, name="Clinica Test", greeting="Bună ziua.")
+
+    monkeypatch.setattr(settings, "vapi_secret", "test-secret")
+    monkeypatch.setattr(settings, "public_url", "https://api.example")
+    monkeypatch.setattr(mod, "KnowledgeBaseRepo", _KB)
+
+    a = asyncio.run(mod.build_assistant("b1"))
+    assert a["model"]["provider"] == "custom-llm"
+    assert a["model"]["url"] == llm.llm_url("b1")
+    assert "tools" not in a["model"]
+    assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
+    assert a["transcriber"] == {"provider": "azure", "language": "ro-RO"}
+    assert "tool-calls" not in a["serverMessages"]
