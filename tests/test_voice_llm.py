@@ -114,8 +114,8 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert a["model"]["url"] == llm.llm_url("b1")
     assert "tools" not in a["model"]
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
-    assert a["transcriber"]["provider"] == "azure" and a["transcriber"]["language"] == "ro-RO"
-    assert a["transcriber"]["segmentationSilenceTimeoutMs"] <= 300, "Azure held phrases open ~1s; that was half the wait"
+    assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
+    assert "Clinica Test" in a["transcriber"]["customVocabulary"]
     assert a["voice"]["model"] == "eleven_flash_v2_5"
     assert "tool-calls" not in a["serverMessages"]
 

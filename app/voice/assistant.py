@@ -34,6 +34,20 @@ def _to_vapi_tool(tool: dict) -> dict:
     }
 
 
+def _vocabulary(kb) -> list[str]:
+    """Words the transcriber should expect from callers of this business."""
+    terms = [kb.name]
+    terms += [svc.name for svc in kb.services]
+    terms += [member.name for member in kb.staff]
+    terms += ["programare", "detartraj", "consultație", "reprogramare", "anulare"]
+    seen, out = set(), []
+    for t in terms:
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out[:50]
+
+
 async def build_assistant(business_id: str) -> dict:
     """The per-call assistant, assembled from this business's own data.
 
@@ -79,16 +93,20 @@ async def build_assistant(business_id: str) -> dict:
         # Azure over Deepgram for Romanian: the first real calls through
         # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as
         # "mine". No model answers well to that.
+        # Soniox over Azure: semantic endpointing (it hears that the sentence
+        # is over, rather than waiting for a fixed silence) at ~400ms where
+        # Azure took a second, and a custom vocabulary — the service names and
+        # the staff of this business — so "detartraj" is not heard as "nervi
+        # atras" again. Deepgram nova-2 is where that came from; Azure fixed
+        # accuracy but held phrases open ~1s, half of what the caller waited.
         "transcriber": {
-            "provider": "azure",
-            "language": "ro-RO",
-            # Vapi's own per-turn metrics on a real call: the transcriber took
-            # 1.0s on average (up to 2.0s) to declare the caller's sentence
-            # finished — half of everything the caller waited. Azure holds a
-            # phrase open for its silence timeout; this shortens it. Vapi's
-            # endpointing below still guards against cutting a sentence short.
-            "segmentationStrategy": "Default",
-            "segmentationSilenceTimeoutMs": 250,
+            "provider": "soniox",
+            "model": "stt-rt-v5",
+            "languages": ["ro"],
+            "languageHintsStrict": True,
+            "endpointLatencyAdjustmentLevel": 2,
+            "endpointSensitivity": 0.3,
+            "customVocabulary": _vocabulary(kb),
         },
         # How long a pause ends the caller's turn. Shorter is snappier and
         # interrupts people who think mid-sentence; 0.4 is Vapi's default.
