@@ -17,7 +17,7 @@ from app.config import settings
 from app.core.deps import Dependencies
 from app.core.prompt import build_system_prompt
 from app.core.tools import ToolDispatcher, build_tools
-from app.models.conversation import ChannelContext, Reply
+from app.models.conversation import Channel, ChannelContext, Reply
 
 logger = logging.getLogger(__name__)
 
@@ -58,15 +58,23 @@ class Orchestrator:
         """
         store = self._deps.conversations
         # The KB and the history do not depend on each other: one round trip,
-        # not two. This turn's message is added locally and written in the
-        # background — the write must land before the assistant's turn is
-        # written (order in the table is order in the conversation), but the
-        # model need not wait for it.
+        # not two. This turn's message is added locally and *not yet written*:
+        # everything the turn produces is queued and flushed together when the
+        # turn completes, in conversation order. Vapi sends a speculative
+        # request on every pause in the caller's speech and cancels it when
+        # they go on — five requests for one sentence, on a real call — and
+        # writing the user message up front put every one of those partial
+        # transcripts into the history the model reads.
         kb, history = await asyncio.gather(
             self._deps.kb.get(ctx.business_id), store.history(ctx)
         )
         history = [*history, {"role": "user", "content": user_text}]
-        pending_write = asyncio.create_task(store.append(ctx, role="user", content=user_text))
+        pending: list[tuple[str, Any, str | None]] = [("user", user_text, None)]
+
+        async def flush() -> None:
+            while pending:
+                role, content, text = pending.pop(0)
+                await store.append(ctx, role=role, content=content, text=text)
 
         system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
@@ -82,96 +90,122 @@ class Orchestrator:
         messages: list[dict[str, Any]] = list(history)
         tools_used: list[str] = []
 
-        for _ in range(MAX_TOOL_ROUNDS):
-            try:
-                async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
-                    async for delta in stream.text_stream:
-                        yield {"type": "text", "delta": delta}
-                    response = await stream.get_final_message()
-            except Exception:
-                # The model call failed — a 400 for a malformed history, a
-                # 529, a timeout. The customer gets an honest apology on the
-                # channel they used, not a 500 the channel cannot render.
-                logger.exception(
-                    "model call failed (business=%s conversation=%s)",
-                    ctx.business_id,
-                    ctx.conversation_key,
-                )
-                await pending_write
-                text = _fallback(kb)
-                yield {"type": "text", "delta": text}
-                yield {"type": "done", "reply": Reply(text=text, escalated=False, tools_used=tools_used)}
-                return
-
-            self._log_usage(ctx, response)
-
-            tool_blocks = [b for b in response.content if b.type == "tool_use"]
-            if response.stop_reason == "max_tokens" and tool_blocks:
-                # Cut off mid-tool-call. The blocks that did arrive are whole
-                # (the API only returns complete ones); run the first and let
-                # the model continue, rather than hand the caller a fallback.
-                logger.warning(
-                    "max_tokens with %d tool blocks (business=%s)", len(tool_blocks), ctx.business_id
-                )
-            elif response.stop_reason != "tool_use":
-                text = _extract_text(response)
-                await pending_write
-                await store.append(
-                    ctx, role="assistant", content=response.content, text=text
-                )
-                if not text:
+        try:
+            for _ in range(MAX_TOOL_ROUNDS):
+                try:
+                    async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
+                        async for delta in stream.text_stream:
+                            yield {"type": "text", "delta": delta}
+                        response = await stream.get_final_message()
+                except Exception:
+                    # The model call failed — a 400 for a malformed history, a
+                    # 529, a timeout. The customer gets an honest apology on the
+                    # channel they used, not a 500 the channel cannot render.
+                    logger.exception(
+                        "model call failed (business=%s conversation=%s)",
+                        ctx.business_id,
+                        ctx.conversation_key,
+                    )
+                    await flush()
                     text = _fallback(kb)
                     yield {"type": "text", "delta": text}
-                yield {
-                    "type": "done",
-                    "reply": Reply(
-                        text=text, escalated=dispatcher.escalated, tools_used=tools_used
-                    ),
-                }
-                return
+                    yield {"type": "done", "reply": Reply(text=text, escalated=False, tools_used=tools_used)}
+                    return
 
-            # Persist the assistant turn *including* tool_use blocks. The demo
-            # dropped these, so the model had no memory that a booking ran and
-            # would happily book the same slot twice.
-            messages.append({"role": "assistant", "content": response.content})
-            await pending_write
-            await store.append(ctx, role="assistant", content=response.content)
+                self._log_usage(ctx, response)
 
-            results = []
-            seen: dict[str, str] = {}
-            for block in tool_blocks:
-                # Identical calls in one response run once; the duplicates get
-                # the same result. Parallel calls are disabled above, so this
-                # is the belt to that braces.
-                signature = f"{block.name}:{sorted(dict(block.input).items())}"
-                if signature in seen:
-                    payload = seen[signature]
-                else:
-                    tools_used.append(block.name)
-                    yield {"type": "tool", "name": block.name}
-                    payload = await dispatcher.dispatch(block.name, dict(block.input))
-                    seen[signature] = payload
-                results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": payload,
+                tool_blocks = [b for b in response.content if b.type == "tool_use"]
+                if response.stop_reason == "max_tokens" and tool_blocks:
+                    # Cut off mid-tool-call. The blocks that did arrive are whole
+                    # (the API only returns complete ones); run the first and let
+                    # the model continue, rather than hand the caller a fallback.
+                    logger.warning(
+                        "max_tokens with %d tool blocks (business=%s)", len(tool_blocks), ctx.business_id
+                    )
+                elif response.stop_reason != "tool_use":
+                    text = _extract_text(response)
+                    pending.append(("assistant", response.content, text))
+                    await flush()
+                    if not text:
+                        text = _fallback(kb)
+                        yield {"type": "text", "delta": text}
+                    yield {
+                        "type": "done",
+                        "reply": Reply(
+                            text=text, escalated=dispatcher.escalated, tools_used=tools_used
+                        ),
                     }
-                )
+                    return
 
-            # All tool results go back in a single user message. Splitting them
-            # trains the model out of parallel tool calls.
-            messages.append({"role": "user", "content": results})
-            await store.append(ctx, role="user", content=results)
+                # Persist the assistant turn *including* tool_use blocks. The demo
+                # dropped these, so the model had no memory that a booking ran and
+                # would happily book the same slot twice.
+                messages.append({"role": "assistant", "content": response.content})
+                pending.append(("assistant", response.content, None))
+
+                results = []
+                seen: dict[str, str] = {}
+                for block in tool_blocks:
+                    # Identical calls in one response run once; the duplicates get
+                    # the same result. Parallel calls are disabled above, so this
+                    # is the belt to that braces.
+                    signature = f"{block.name}:{sorted(dict(block.input).items())}"
+                    if signature in seen:
+                        payload = seen[signature]
+                    else:
+                        tools_used.append(block.name)
+                        yield {"type": "tool", "name": block.name}
+                        payload = await dispatcher.dispatch(block.name, dict(block.input))
+                        seen[signature] = payload
+                    results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": payload,
+                        }
+                    )
+
+                # All tool results go back in a single user message. Splitting them
+                # trains the model out of parallel tool calls.
+                messages.append({"role": "user", "content": results})
+                pending.append(("user", results, None))
+        except asyncio.CancelledError:
+            # The caller gave up on this turn before it finished — on the phone,
+            # because they kept talking and Vapi cancelled its speculative
+            # request. Nothing was heard, so nothing is remembered — unless a
+            # tool already ran: then the booking is real, and the model must
+            # know about it next turn.
+            if tools_used:
+                await flush()
+            raise
 
         logger.warning(
             "tool loop hit MAX_TOOL_ROUNDS (business=%s conversation=%s)",
             ctx.business_id,
             ctx.conversation_key,
         )
+        await flush()
         text = _fallback(kb)
         yield {"type": "text", "delta": text}
         yield {"type": "done", "reply": Reply(text=text, escalated=True, tools_used=tools_used)}
+
+    async def warm(self, business_id: str, channel: Channel) -> None:
+        """Pay the first turn's fixed costs before the caller has said a word.
+
+        Called when a call is answered. The Knowledge Base read fills the
+        fifteen-second cache, and a tiny model call writes the prompt cache
+        for this business, so the first real turn — the one that sets the
+        caller's impression — is not also the slow one. About a cent; the
+        greeting takes four seconds to say, which is plenty of time.
+        """
+        try:
+            kb = await self._deps.kb.get(business_id)
+            ctx = ChannelContext(business_id=business_id, channel=channel, conversation_key="warm")
+            params = self._params(ctx, build_system_prompt(kb, channel), build_tools(kb), [{"role": "user", "content": "."}])
+            params["max_tokens"] = 16
+            await self._client.messages.create(**params)
+        except Exception:
+            logger.warning("warm-up failed for %s", business_id, exc_info=True)
 
     def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
         return dict(

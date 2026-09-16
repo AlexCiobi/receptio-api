@@ -12,6 +12,7 @@ Vapi handles speech, turn-taking and telephony. We supply, per call:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -56,7 +57,7 @@ async def receive(
     orchestrator: Orchestrator = request.app.state.orchestrator
 
     if kind == "assistant-request":
-        return await _assistant_request(message, repos)
+        return await _assistant_request(message, repos, orchestrator)
 
     if kind in {"tool-calls", "function-call"}:
         return await _tool_calls(message, repos, orchestrator)
@@ -86,7 +87,9 @@ async def _business_for(message: dict[str, Any], repos):
     return await repos.businesses.by_voice_number(number)
 
 
-async def _assistant_request(message: dict[str, Any], repos) -> dict[str, Any]:
+async def _assistant_request(
+    message: dict[str, Any], repos, orchestrator: Orchestrator
+) -> dict[str, Any]:
     """Build this call's assistant from the business's own Knowledge Base."""
     business = await _business_for(message, repos)
     if business is None:
@@ -98,6 +101,8 @@ async def _assistant_request(message: dict[str, Any], repos) -> dict[str, Any]:
     from app.voice.assistant import build_assistant
 
     assistant = await build_assistant(str(business["id"]))
+    # While the greeting is being spoken, pay the first turn's fixed costs.
+    asyncio.create_task(orchestrator.warm(str(business["id"]), Channel.VOICE))
     return {"assistant": assistant}
 
 

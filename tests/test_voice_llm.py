@@ -79,7 +79,11 @@ def test_turn_is_streamed_in_openai_shape_with_a_bridge(client: TestClient) -> N
     deltas = [f["choices"][0]["delta"].get("content", "") for f in frames[:-1]]
     joined = "".join(deltas)
     assert joined.endswith(" <flush /> Avem loc luni la nouă."), joined
-    assert joined.split(" <flush />")[0].strip() in {b.strip() for b in llm.BRIDGE["find_available_slots"]}
+    # "Vreau un detartraj luni" is a look-up turn: the filler goes out at once
+    # and the tool bridge stays quiet, so the caller hears one acknowledgement.
+    first = joined.split(" <flush />")[0].strip()
+    assert first in {f.strip() for f in llm.FILLERS["lookup"]}, first
+    assert joined.count("<flush />") == 1
     assert frames[-2]["choices"][0]["finish_reason"] == "stop"
     assert all(f["object"] == "chat.completion.chunk" for f in frames[:-1])
 
@@ -114,26 +118,33 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "tool-calls" not in a["serverMessages"]
 
 
-def test_filler_only_on_lookup_turns_and_rationed() -> None:
-    llm._turns.clear()
-    llm._last_filler_turn.clear()
-    call = "call-ration"
-    assert llm._filler_allowed(call, "Vreau o programare mâine") is True
-    assert llm._filler_allowed(call, "Cât durează detartrajul?") is False, "not a look-up"
-    assert llm._filler_allowed(call, "Aveți liber joi?") is False, "too soon after the last one"
-    assert llm._filler_allowed(call, "Și vineri dimineață?") is True, "three turns later"
-    assert llm._filler_allowed(call, "Mulțumesc, o seară frumoasă!") is False
-    assert llm._filler_allowed("other-call", "Vreau să anulez programarea") is True
+def test_every_substantive_turn_gets_an_immediate_specific_filler() -> None:
+    assert llm.filler_for("Vreau o programare mâine dimineață", []) in llm.FILLERS["lookup"]
+    assert llm.filler_for("Aș vrea să anulez programarea de joi", []) in llm.FILLERS["cancel"]
+    assert llm.filler_for("Cât costă un detartraj?", []) in llm.FILLERS["price"]
+    assert llm.filler_for("Alexandru Ciobanu", []) in llm.FILLERS["name"]
+    assert llm.filler_for("Aveți parcare la clinică?", []) in llm.FILLERS["default"]
 
 
-def test_goodbyes_never_get_a_filler() -> None:
+def test_goodbyes_thanks_and_one_word_answers_get_no_filler() -> None:
     for text in (
         "Mulțumesc, o seară plăcută!",
         "O seară frumoasă, la revedere.",
         "Nu, atât, mulțumesc.",
         "Bine, o zi bună!",
         "Mersi mult, pa.",
+        "Da",
+        "da.",
+        "Ok",
+        "Nu",
+        "Alo",
     ):
-        assert llm._needs_lookup(text) is False, text
-    for text in ("Aveți liber mâine seara?", "Vreau o programare joi", "Când aveți loc?", "Aș vrea să anulez"):
-        assert llm._needs_lookup(text) is True, text
+        assert llm.filler_for(text, []) is None, text
+
+
+def test_no_phrase_repeats_back_to_back() -> None:
+    spoken: list[str] = []
+    for _ in range(12):
+        phrase = llm.filler_for("Aveți liber vineri?", spoken)
+        assert phrase not in spoken[-2:], (phrase, spoken[-2:])
+        spoken.append(phrase)
