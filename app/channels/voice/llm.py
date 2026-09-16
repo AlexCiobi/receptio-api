@@ -101,6 +101,36 @@ _UNFINISHED_TAIL = {
 _ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo", "niciuna", "niciunul", "nimic"}
 
 
+#: An explicit farewell. "Mulțumesc" alone is not one — a caller who thanks
+#: us after hearing the free slots has not left.
+_FAREWELLS = (
+    "la revedere", "revedere", "o zi bun", "o zi frumoas", "o zi plăcut", "o zi placut",
+    "o seară bun", "o seara bun", "o seară frumoas", "o seara frumoas", "o seară plăcut", "o seara placut",
+    "toate cele", "numai bine", " pa ", "pa pa",
+)
+GOODBYES = (
+    "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
+    "Cu plăcere, vă așteptăm. La revedere!",
+    "Mulțumim și noi. O zi bună! La revedere!",
+)
+
+
+def is_farewell(text: str) -> bool:
+    """A turn that is only a goodbye, with nothing else in it to answer.
+
+    The one turn whose right answer needs no model: on a real call the model
+    took 2.9s to produce "O zi frumoasă și dumneavoastră", and the caller
+    waited 4.3s in silence for it. The reply here ends the call, because it
+    contains Vapi's end-call phrase — exactly what the model's reply did.
+    """
+    cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
+    t = " " + " ".join(cleaned.split()) + " "
+    if not any(f in t for f in _FAREWELLS):
+        return False
+    # Anything that asks for something means the goodbye is not the whole turn.
+    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ", "?"))
+
+
 def looks_unfinished(text: str) -> bool:
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     words = cleaned.split()
