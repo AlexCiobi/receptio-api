@@ -65,7 +65,9 @@ async def build_assistant(business_id: str) -> dict:
         "voice": {
             "provider": "11labs",
             "voiceId": settings.voice_id,
-            "model": "eleven_turbo_v2_5",
+            # flash is ElevenLabs' lowest-latency model and speaks Romanian.
+            "model": "eleven_flash_v2_5",
+            "optimizeStreamingLatency": 4,
             "stability": 0.5,
             "similarityBoost": 0.75,
             # Vapi sends text to the voice in chunks of at least this many
@@ -80,6 +82,13 @@ async def build_assistant(business_id: str) -> dict:
         "transcriber": {
             "provider": "azure",
             "language": "ro-RO",
+            # Vapi's own per-turn metrics on a real call: the transcriber took
+            # 1.0s on average (up to 2.0s) to declare the caller's sentence
+            # finished — half of everything the caller waited. Azure holds a
+            # phrase open for its silence timeout; this shortens it. Vapi's
+            # endpointing below still guards against cutting a sentence short.
+            "segmentationStrategy": "Default",
+            "segmentationSilenceTimeoutMs": 250,
         },
         # How long a pause ends the caller's turn. Shorter is snappier and
         # interrupts people who think mid-sentence; 0.4 is Vapi's default.

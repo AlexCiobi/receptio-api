@@ -85,6 +85,36 @@ _CLOSING_WORDS = (
 _ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo"}
 
 
+#: An explicit farewell. "Mulțumesc" alone is not one — a caller who thanks
+#: us after hearing the free slots has not left.
+_FAREWELLS = (
+    "la revedere", "revedere", "o zi bun", "o zi frumoas", "o zi plăcut", "o zi placut",
+    "o seară bun", "o seara bun", "o seară frumoas", "o seara frumoas", "o seară plăcut", "o seara placut",
+    "toate cele", "numai bine", " pa ", "pa pa",
+)
+GOODBYES = (
+    "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
+    "Cu plăcere, vă așteptăm. La revedere!",
+    "Mulțumim și noi. O zi bună! La revedere!",
+)
+
+
+def is_farewell(text: str) -> bool:
+    """A turn that is only a goodbye, with nothing else in it to answer.
+
+    The one turn whose right answer needs no model: on a real call the model
+    took 2.9s to produce "O zi frumoasă și dumneavoastră", and the caller
+    waited 4.3s in silence for it. The reply here ends the call, because it
+    contains Vapi's end-call phrase — exactly what the model's reply did.
+    """
+    cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
+    t = " " + " ".join(cleaned.split()) + " "
+    if not any(f in t for f in _FAREWELLS):
+        return False
+    # Anything that asks for something means the goodbye is not the whole turn.
+    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ", "?"))
+
+
 def filler_for(text: str, spoken_before: list[str]) -> str | None:
     """The acknowledgement for this turn, or None if the turn wants none."""
     # Words are matched with their surrounding spaces ("luni ", " loc "), so
@@ -200,6 +230,20 @@ async def chat_completions(request: Request, business_id: str, token: str):
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(empty(), media_type="text/event-stream")
+
+    if is_farewell(text):
+        goodbye = random.choice(GOODBYES)
+
+        async def farewell():
+            yield _chunk(chunk_id, model_name, {"role": "assistant", "content": goodbye})
+            yield _chunk(chunk_id, model_name, {}, "stop")
+            yield "data: [DONE]\n\n"
+            # Still part of the conversation the dashboard shows.
+            store = orchestrator.deps.conversations
+            await store.append(ctx, role="user", content=text)
+            await store.append(ctx, role="assistant", content=[{"type": "text", "text": goodbye}], text=goodbye)
+
+        return StreamingResponse(farewell(), media_type="text/event-stream")
 
     filler = filler_for(text, _spoken.get(ctx.conversation_key, []))
 

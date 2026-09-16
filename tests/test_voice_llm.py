@@ -114,7 +114,9 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert a["model"]["url"] == llm.llm_url("b1")
     assert "tools" not in a["model"]
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
-    assert a["transcriber"] == {"provider": "azure", "language": "ro-RO"}
+    assert a["transcriber"]["provider"] == "azure" and a["transcriber"]["language"] == "ro-RO"
+    assert a["transcriber"]["segmentationSilenceTimeoutMs"] <= 300, "Azure held phrases open ~1s; that was half the wait"
+    assert a["voice"]["model"] == "eleven_flash_v2_5"
     assert "tool-calls" not in a["serverMessages"]
 
 
@@ -148,3 +150,29 @@ def test_no_phrase_repeats_back_to_back() -> None:
         phrase = llm.filler_for("Aveți liber vineri?", spoken)
         assert phrase not in spoken[-2:], (phrase, spoken[-2:])
         spoken.append(phrase)
+
+
+def test_an_explicit_goodbye_is_answered_without_the_model() -> None:
+    for text in ("Nu, asta, mulțumesc frumos, o zi frumoasă.", "Mulțumesc, la revedere!", "O seară plăcută.", "Bine, pa!"):
+        assert llm.is_farewell(text), text
+    for text in ("Mulțumesc.", "Mulțumesc, și cât costă?", "O zi frumoasă, dar aveți liber joi?", "Mulțumesc, da."):
+        assert not llm.is_farewell(text), text
+
+
+def test_farewell_turn_streams_a_canned_goodbye(client: TestClient) -> None:
+    class _Store:
+        rows = []
+
+        async def append(self, ctx, role, content, text=None):
+            _Store.rows.append((role, text or content))
+
+    client.app.state.orchestrator.deps = type("D", (), {"conversations": _Store()})()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Mulțumesc, o zi frumoasă!"}], "call": {"id": "call-bye"}},
+    )
+    frames = _frames(r.text)
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in frames[:-1])
+    assert said in llm.GOODBYES
+    assert "la revedere" in said.lower(), "must contain Vapi's end-call phrase"
+    assert [row[0] for row in _Store.rows] == ["user", "assistant"]
