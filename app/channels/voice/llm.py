@@ -57,19 +57,20 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: cancels it when they go on. A filler answered to one of those is discarded
 #: with the request, so only the turn the caller actually finished gets heard
 #: — which is why nothing here counts turns.
+#: Neutral, always. Never "Da, …": the caller has just asked a question, and
+#: "Da, verific" is heard as an answer to it.
 FILLERS: dict[str, tuple[str, ...]] = {
-    "lookup": ("Da, verific agenda. ", "O clipă, mă uit în agendă. ", "Să văd ce avem liber. ", "Da, verific imediat. "),
-    "cancel": ("Un moment, caut programarea. ", "Da, o clipă, verific. "),
-    "price": ("Vă spun imediat. ", "Da, o clipă. ", "Sigur, imediat. "),
-    "name": ("Mulțumesc, o clipă. ", "Am notat, un moment. "),
-    "default": ("Da, o clipă. ", "Un moment, vă rog. ", "Sigur, o clipă. ", "Da, imediat. "),
+    "lookup": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ", "Un moment. "),
+    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. "),
+    "price": ("Vă spun imediat. ", "O clipă. ", "Un moment. "),
+    "default": ("Un moment. ", "O clipă. ", "Imediat. ", "Un moment, vă rog. "),
 }
 
 _LOOKUP_WORDS = (
     "program", "rezerv", "liber", "disponib", " loc ", "locuri", "reprogram", "mut ",
     "mâine", "maine", "poimâine", "poimaine", "luni ", "marți", "marti", "miercuri", "joi ",
-    "vineri", "sâmbătă", "sambata", "duminică", "duminica", "săptămâna", "saptamana", "când", "cand ",
-    "dimineaț", "dimineat", "după-amiaz", "dupa-amiaz", "după amiaz", "dupa amiaz", "pe seară", "pe seara", "seara ",
+    "vineri", "sâmbătă", "sambata", "sâmbăta", "duminică", "duminica", "săptămâna", "saptamana", "când", "cand ",
+    "dimineaț", "dimineat", "după-amiaz", "dupa-amiaz", "după amiaz", "dupa amiaz", "pe seară", "pe seara", "seara ", "weekend",
 )
 _CANCEL_WORDS = ("anul", "renunț", "renunt", "nu mai pot veni", "nu mai vin", "nu mai ajung")
 _PRICE_WORDS = ("cât costă", "cat costa", "costă", "costa ", "preț", "pret", "tarif", "cât e", "cat e", "cât durează", "cat dureaza", "durează", "dureaza")
@@ -81,38 +82,31 @@ _CLOSING_WORDS = (
     "o seară", "o seara", "seară bun", "seara bun", "seară plăcut", "seara placut", "seară frumoas", "seara frumoas",
     "mulțumesc", "multumesc", "mersi", " pa ", "atât", "atat", "asta e tot", "asta-i tot", "toate cele", "numai bine",
 )
+
+#: Words a Romanian sentence does not end on. The transcriber sometimes ends
+#: the turn at a breath — "Ăă, da. De." — and the caller goes on: "…la 10:30,
+#: cu Dr. Ionescu". A filler spoken into that pause talks over them. Twice on
+#: one call. So a turn that reads unfinished gets no filler; if it really was
+#: the whole turn, the model answers it a second later anyway.
+_UNFINISHED_TAIL = {
+    "ă", "ăă", "ăăă", "â", "î", "îî", "hm", "hmm", "mm", "ee", "eee", "deci", "păi", "pai", "adică", "adica", "gen",
+    "și", "si", "sau", "dar", "însă", "insa", "că", "ca", "să", "sa", "dacă", "daca", "când", "cand", "unde", "care", "cum", "pentru", "deoarece", "fiindcă", "iar",
+    "la", "pe", "cu", "de", "din", "în", "in", "spre", "despre", "fără", "fara", "între", "intre", "după", "dupa", "înainte", "inainte", "până", "pana", "către", "catre", "prin",
+    "un", "o", "niște", "niste", "vreo", "vreun", "cam", "mai", "foarte", "cel", "cea", "cei", "cele",
+    "vreau", "doresc", "aș", "as", "pot", "trebuie", "prefer", "este", "e", "sunt", "am", "avem", "aveți", "aveti", "îmi", "imi", "mi",
+    "ora", "ziua", "data", "numele", "doamna", "domnul", "doctor", "doctorul", "dr",
+}
+
 #: One-word answers to a question of ours: the model replies in a breath.
-_ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo"}
+_ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo", "niciuna", "niciunul", "nimic"}
 
 
-#: An explicit farewell. "Mulțumesc" alone is not one — a caller who thanks
-#: us after hearing the free slots has not left.
-_FAREWELLS = (
-    "la revedere", "revedere", "o zi bun", "o zi frumoas", "o zi plăcut", "o zi placut",
-    "o seară bun", "o seara bun", "o seară frumoas", "o seara frumoas", "o seară plăcut", "o seara placut",
-    "toate cele", "numai bine", " pa ", "pa pa",
-)
-GOODBYES = (
-    "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
-    "Cu plăcere, vă așteptăm. La revedere!",
-    "Mulțumim și noi. O zi bună! La revedere!",
-)
-
-
-def is_farewell(text: str) -> bool:
-    """A turn that is only a goodbye, with nothing else in it to answer.
-
-    The one turn whose right answer needs no model: on a real call the model
-    took 2.9s to produce "O zi frumoasă și dumneavoastră", and the caller
-    waited 4.3s in silence for it. The reply here ends the call, because it
-    contains Vapi's end-call phrase — exactly what the model's reply did.
-    """
+def looks_unfinished(text: str) -> bool:
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
-    t = " " + " ".join(cleaned.split()) + " "
-    if not any(f in t for f in _FAREWELLS):
-        return False
-    # Anything that asks for something means the goodbye is not the whole turn.
-    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ", "?"))
+    words = cleaned.split()
+    if not words:
+        return True
+    return words[-1] in _UNFINISHED_TAIL
 
 
 def filler_for(text: str, spoken_before: list[str]) -> str | None:
@@ -122,7 +116,12 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     t = " " + " ".join(cleaned.split()) + " "
     words = t.split()
-    if not words or (len(words) <= 2 and all(w.strip("!.,?") in _ACKS for w in words)):
+    # Short turns — a name, "niciuna", "la zece" — are answered by the model in
+    # about a second; a filler there is noise, and on a fragment it is an
+    # interruption. Three words is where a request begins to take shape.
+    if len(words) < 3 or all(w in _ACKS for w in words):
+        return None
+    if looks_unfinished(text):
         return None
     if any(w in t for w in _CLOSING_WORDS):
         return None
@@ -132,8 +131,6 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
         kind = "lookup"
     elif any(w in t for w in _PRICE_WORDS):
         kind = "price"
-    elif len(words) <= 4 and not t.rstrip().endswith("?") and all(w[:1].isupper() for w in text.split()):
-        kind = "name"
     else:
         kind = "default"
     options = [f for f in FILLERS[kind] if f not in spoken_before[-2:]] or list(FILLERS[kind])
@@ -163,8 +160,8 @@ FLUSH = " <flush /> "
 #: look-up is a sentence and not a silence. Only when the model has not
 #: already said something itself in this turn.
 BRIDGE = {
-    "find_available_slots": ("Verific agenda. ", "Să văd ce avem liber. ", "O clipă, mă uit în agendă. "),
-    "book_appointment": ("Notez programarea. ", "O clipă, o trec în agendă. "),
+    "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. "),
+    "book_appointment": ("Un moment, notez programarea. ", "O clipă, o trec în agendă. "),
     "cancel_appointment": ("Un moment, anulez programarea. ",),
     "search_knowledge": ("O clipă, verific. ",),
 }

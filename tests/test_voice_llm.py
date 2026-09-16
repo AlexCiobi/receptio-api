@@ -117,29 +117,35 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
     assert a["voice"]["model"] == "eleven_flash_v2_5"
+    assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
+    assert a["voice"]["optimizeStreamingLatency"] <= 3, "level 4 turns off text normalisation"
     assert "tool-calls" not in a["serverMessages"]
 
 
 def test_every_substantive_turn_gets_an_immediate_specific_filler() -> None:
     assert llm.filler_for("Vreau o programare mâine dimineață", []) in llm.FILLERS["lookup"]
     assert llm.filler_for("Aș vrea să anulez programarea de joi", []) in llm.FILLERS["cancel"]
-    assert llm.filler_for("Cât costă un detartraj?", []) in llm.FILLERS["price"]
-    assert llm.filler_for("Alexandru Ciobanu", []) in llm.FILLERS["name"]
-    assert llm.filler_for("Aveți parcare la clinică?", []) in llm.FILLERS["default"]
+    assert llm.filler_for("Cât costă un detartraj acolo?", []) in llm.FILLERS["price"]
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
 
 
-def test_goodbyes_thanks_and_one_word_answers_get_no_filler() -> None:
+def test_no_filler_ever_starts_with_yes() -> None:
+    for phrases in list(llm.FILLERS.values()) + list(llm.BRIDGE.values()):
+        for p in phrases:
+            assert not p.lower().startswith(("da", "sigur", "mulțumesc")), p
+
+
+def test_short_turns_fragments_goodbyes_and_acks_get_no_filler() -> None:
     for text in (
+        "Niciuna.",                       # one word; the caller went straight on
+        "Ăă, da. De.",                    # a breath, not a turn
+        "Marian Andrei.",                 # a name: the model answers in a second
+        "La 10:30, cu",                   # unfinished
+        "Aș vrea o programare pentru",    # unfinished
         "Mulțumesc, o seară plăcută!",
         "O seară frumoasă, la revedere.",
         "Nu, atât, mulțumesc.",
-        "Bine, o zi bună!",
-        "Mersi mult, pa.",
-        "Da",
-        "da.",
-        "Ok",
-        "Nu",
-        "Alo",
+        "Da", "Ok", "Nu", "Alo",
     ):
         assert llm.filler_for(text, []) is None, text
 

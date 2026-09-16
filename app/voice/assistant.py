@@ -81,14 +81,21 @@ async def build_assistant(business_id: str) -> dict:
             "voiceId": settings.voice_id,
             # flash is ElevenLabs' lowest-latency model and speaks Romanian.
             "model": "eleven_flash_v2_5",
-            "optimizeStreamingLatency": 4,
+            # Level 4 also turns off ElevenLabs' text normaliser, and with it
+            # the way numbers, dates and punctuation are read. 3 keeps it.
+            "optimizeStreamingLatency": 3,
             "stability": 0.5,
             "similarityBoost": 0.75,
-            # Vapi sends text to the voice in chunks of at least this many
-            # characters, 30 by default. Our filler ("Da, verific.") is twelve,
-            # so it sat in the buffer until the whole answer arrived and the
-            # caller heard six seconds of nothing, then everything at once.
-            "chunkPlan": {"enabled": True, "minCharacters": 8},
+            # Vapi cuts the model's text into pieces for the voice, and by
+            # default it cuts at commas too — "Am notat," and "un moment." were
+            # synthesised as two utterances, which is why the comma had no
+            # intonation. Whole sentences only; the filler does not depend on
+            # this, it is forced out with <flush />.
+            "chunkPlan": {
+                "enabled": True,
+                "minCharacters": 30,
+                "punctuationBoundaries": [".", "!", "?", "…"],
+            },
         },
         # Azure over Deepgram for Romanian: the first real calls through
         # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as
@@ -104,17 +111,20 @@ async def build_assistant(business_id: str) -> dict:
             "model": "stt-rt-v5",
             "languages": ["ro"],
             "languageHintsStrict": True,
-            "endpointLatencyAdjustmentLevel": 2,
-            "endpointSensitivity": 0.3,
+            # One notch below Vapi's low-latency profile: it ended turns at a
+            # breath ("Ăă, da. De.") and the receptionist talked over the rest.
+            "endpointLatencyAdjustmentLevel": 1,
+            "endpointSensitivity": 0.1,
             "customVocabulary": _vocabulary(kb),
         },
-        # How long a pause ends the caller's turn. Shorter is snappier and
-        # interrupts people who think mid-sentence; 0.4 is Vapi's default.
-        "startSpeakingPlan": {"waitSeconds": 0.4},
-        # A single word ("îhm", "da") while the receptionist talks is not an
-        # interruption. Two are. The first real calls lost their answer to a
-        # "mă auziți?" said into the quiet.
-        "stopSpeakingPlan": {"numWords": 2, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
+        # How long a pause ends the caller's turn. Soniox already decides the
+        # end semantically; this is the margin on top. Twice on one call the
+        # receptionist started at a breath and talked over the caller.
+        "startSpeakingPlan": {"waitSeconds": 0.5},
+        # When the caller speaks while the receptionist is talking, she stops
+        # — after one clear word, so she does not finish her sentence over
+        # theirs, but not for a cough (voiceSeconds).
+        "stopSpeakingPlan": {"numWords": 1, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
         "silenceTimeoutSeconds": 20,
         "maxDurationSeconds": 600,
         "endCallPhrases": ["la revedere", "o zi bună", "mulțumesc, la revedere"],
