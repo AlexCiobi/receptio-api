@@ -94,7 +94,10 @@ async def build_assistant(business_id: str) -> dict:
             "chunkPlan": {
                 "enabled": True,
                 "minCharacters": 30,
-                "punctuationBoundaries": [".", "!", "?", "…"],
+                # Only characters from Vapi's own list are accepted here; an
+                # ellipsis in it made the whole assistant invalid, and Vapi
+                # answered the call with its English error voice.
+                "punctuationBoundaries": [".", "!", "?"],
             },
         },
         # Azure over Deepgram for Romanian: the first real calls through
