@@ -138,6 +138,9 @@ async def build_assistant(business_id: str) -> dict:
             "endpointLatencyAdjustmentLevel": 1,
             "endpointSensitivity": 0.1,
             "customVocabulary": _vocabulary(kb),
+            # If Soniox fails, Azure ro-RO takes over rather than the call
+            # going deaf (a full call with no transcript, 2026-09-20 22:31).
+            "fallbackPlan": {"transcribers": [{"provider": "azure", "language": "ro-RO"}]},
             # What kind of call this is, for the words the vocabulary cannot
             # list: callers' names. "Alexandru Ciobanu" came through as
             # "G Odor Ciobanu cug" and the receptionist asked for it letter by
@@ -160,29 +163,14 @@ async def build_assistant(business_id: str) -> dict:
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).
         "stopSpeakingPlan": {"numWords": 1, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
-        # A caller who goes quiet is asked once, then let go. 20s of silence
-        # went by on a real call with nothing said either way, and Alexandru
-        # wants the line closed on someone who stops talking for 5–10s rather
-        # than held open for three minutes. The clock starts when the
-        # receptionist finishes speaking and stops when the caller speaks.
-        "hooks": [
-            {
-                "on": "customer.speech.timeout",
-                "name": "still-there",
-                "options": {"timeoutSeconds": 8, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
-                "do": [{"type": "say", "exact": ["Mai sunteți pe fir?", "Alo, mă auziți?"]}],
-            },
-            {
-                "on": "customer.speech.timeout",
-                "name": "hang-up",
-                "options": {"timeoutSeconds": 16, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
-                "do": [
-                    {"type": "say", "exact": "Se pare că nu mai sunteți pe fir. Vă mulțumim pentru apel. La revedere!"},
-                    {"type": "tool", "tool": {"type": "endCall"}},
-                ],
-            },
-        ],
-        "silenceTimeoutSeconds": 25,
+        # No automatic hang-up on silence beyond Vapi's own timeout. Two
+        # `customer.speech.timeout` hooks (ask at 8s, hang up at 16s) were
+        # added for callers who go quiet; on the very next call the
+        # transcriber produced nothing at all while Alexandru was talking,
+        # and the hooks hung up on him. A silence rule cannot tell a quiet
+        # caller from a deaf transcriber. 30s of true silence still ends
+        # the call.
+        "silenceTimeoutSeconds": 30,
         "maxDurationSeconds": 600,
         # Only the explicit goodbye. "O zi bună vă dorim!" from the model,
         # right after a confirmation, hung up on a caller who still had a

@@ -400,17 +400,13 @@ def test_bridges_name_the_appointment_not_the_caller() -> None:
             assert not re.search(r"\b(o|îl|il|le)\s+(trec|notez|anulez|caut)\b", p.lower()), p
 
 
-def test_silence_is_asked_about_then_ends_the_call(monkeypatch) -> None:
-    """A caller who says nothing for a quarter of a minute is not waited on
-    for three: after 8s the receptionist asks if they are there; after a
-    second silence she says goodbye and ends the call."""
+def test_no_hook_ever_hangs_up_on_a_caller(monkeypatch) -> None:
+    """Silence hooks (ask at 8s, hang up at 16s) hung up on Alexandru while
+    he was talking, on a call where the transcriber produced nothing. No
+    hook may end the call; only Vapi's own long silence timeout does, and
+    a transcriber failure has a fallback."""
     a = _assistant_for_test(monkeypatch)
-    hooks = [h for h in a["hooks"] if h["on"] == "customer.speech.timeout"]
-    assert len(hooks) == 2
-    ask, end = sorted(hooks, key=lambda h: h["options"]["timeoutSeconds"])
-    assert 5 <= ask["options"]["timeoutSeconds"] <= 10
-    assert ask["do"][0]["type"] == "say"
-    assert end["options"]["timeoutSeconds"] <= 20
-    assert any(d["type"] == "tool" and d["tool"]["type"] == "endCall" for d in end["do"])
-    assert any(d["type"] == "say" and "la revedere" in d["exact"].lower() for d in end["do"])
-    assert a["silenceTimeoutSeconds"] <= 30
+    for h in a.get("hooks") or []:
+        assert not any(d.get("type") == "tool" and d["tool"]["type"] == "endCall" for d in h["do"]), h
+    assert a["silenceTimeoutSeconds"] >= 30
+    assert a["transcriber"]["fallbackPlan"]["transcribers"][0]["provider"] == "azure"
