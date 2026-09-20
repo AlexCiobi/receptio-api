@@ -177,39 +177,3 @@ async def test_voice_streams_text_and_uses_the_voice_model(monkeypatch) -> None:
     assert events[-1]["reply"].text == "Avem loc luni la nouă. Vă convine?"
     assert calls[0]["model"] == "claude-sonnet-5"
     assert calls[0]["output_config"] == {"effort": "low"}
-
-
-@pytest.mark.anyio
-async def test_the_caller_is_looked_up_by_number_before_the_model_speaks(monkeypatch) -> None:
-    """A returning caller is recognised from the channel's number, and the
-    model is told who is on the line."""
-    calls: list[dict] = []
-
-    class _Messages:
-        def stream(self, **kw):
-            calls.append(kw)
-            return _Stream([("text", "Bună, "), ("text", "domnule Ciobanu.")], _final([]))
-
-        async def create(self, **kw):
-            raise AssertionError("not used")
-
-    class _Client:
-        def __init__(self, **kw) -> None:
-            self.messages = _Messages()
-
-    class _KnownContacts(_Contacts):
-        async def lookup(self, ctx):
-            assert ctx.contact_phone == "+40700000001"
-            return "Alexandru Ciobanu"
-
-    monkeypatch.setattr(orch, "AsyncAnthropic", _Client)
-    deps = Dependencies(
-        kb=_KB(), retrieval=_Retrieval(), conversations=_Store(), contacts=_KnownContacts(), booking=_Booking()
-    )
-    ctx = ChannelContext(business_id="b", channel=Channel.VOICE, conversation_key="voice:c", contact_phone="+40700000001")
-
-    [e async for e in orch.Orchestrator(deps).respond_stream(ctx, "Aveți loc luni?")]
-
-    system = calls[0]["system"]
-    assert "Alexandru Ciobanu" in system[1]["text"]
-    assert "Alexandru Ciobanu" not in system[0]["text"]

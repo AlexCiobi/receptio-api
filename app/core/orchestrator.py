@@ -65,8 +65,8 @@ class Orchestrator:
         # they go on — five requests for one sentence, on a real call — and
         # writing the user message up front put every one of those partial
         # transcripts into the history the model reads.
-        kb, history, caller = await asyncio.gather(
-            self._deps.kb.get(ctx.business_id), store.history(ctx), self._caller_name(ctx)
+        kb, history = await asyncio.gather(
+            self._deps.kb.get(ctx.business_id), store.history(ctx)
         )
         history = [*history, {"role": "user", "content": user_text}]
         pending: list[tuple[str, Any, str | None]] = [("user", user_text, None)]
@@ -76,7 +76,7 @@ class Orchestrator:
                 role, content, text = pending.pop(0)
                 await store.append(ctx, role=role, content=content, text=text)
 
-        system = build_system_prompt(kb, ctx.channel, caller_name=caller)
+        system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
 
         dispatcher = ToolDispatcher(
@@ -206,22 +206,6 @@ class Orchestrator:
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
-
-    async def _caller_name(self, ctx: ChannelContext) -> str | None:
-        """A returning customer is recognised from the channel's identity.
-
-        WhatsApp hands us a profile name; on the phone there is only the
-        number, and the business may already know whose it is.
-        """
-        if ctx.contact_name:
-            return ctx.contact_name
-        if not ctx.contact_phone:
-            return None
-        try:
-            return await self._deps.contacts.lookup(ctx)
-        except Exception:  # noqa: BLE001 — a failed look-up must not cost the turn
-            logger.warning("contact look-up failed for %s", ctx.conversation_key, exc_info=True)
-            return None
 
     def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
         return dict(

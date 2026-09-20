@@ -73,17 +73,12 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: glued to the answer — "Un moment, vă rog. Da. Mâine, luni…" — which the
 #: caller heard as padding. A look-up or a cancellation takes 3–6s (two model
 #: rounds and the database); that is the silence worth filling.
-#:
-#: The comma alone is not a pause on a short chunk: "Imediat, verific." was
-#: read in one breath. `<break>` is the pause ElevenLabs honours, and the one
-#: angle-bracket tag Vapi's formatter lets through to the voice.
-PAUSE = '<break time="0.3s" />'
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
-        f"Un moment, {PAUSE} verific agenda. ", f"O clipă, {PAUSE} mă uit în agendă. ", f"Imediat, {PAUSE} verific. ",
-        f"Vă rog să-mi acordați un moment, {PAUSE} verific. ", f"O secundă, {PAUSE} mă uit. ",
+        "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
+        "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
     ),
-    "cancel": (f"Un moment, {PAUSE} caut programarea. ", f"O clipă, {PAUSE} verific. ", f"Imediat, {PAUSE} caut programarea. "),
+    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, caut programarea. "),
 }
 
 _LOOKUP_WORDS = (
@@ -328,10 +323,10 @@ FLUSH = " <flush /> "
 #: They name the appointment, never "o"/"îl": "O clipă, o trec în agendă"
 #: right after "Alexandru Ciobanu." sounded like the wrong pronoun for him.
 BRIDGE = {
-    "find_available_slots": (f"Un moment, {PAUSE} verific agenda. ", f"O clipă, {PAUSE} mă uit în agendă. ", f"Imediat, {PAUSE} verific. "),
-    "book_appointment": (f"Un moment, {PAUSE} notez programarea. ", f"O clipă, {PAUSE} trec programarea în agendă. ", f"Imediat, {PAUSE} notez programarea. "),
-    "cancel_appointment": (f"Un moment, {PAUSE} anulez programarea. ", f"Imediat, {PAUSE} anulez programarea. "),
-    "search_knowledge": (f"O clipă, {PAUSE} verific. ", f"Imediat, {PAUSE} verific. "),
+    "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. "),
+    "book_appointment": ("Un moment, notez programarea. ", "O clipă, trec programarea în agendă. ", "Imediat, notez programarea. "),
+    "cancel_appointment": ("Un moment, anulez programarea. ", "Imediat, anulez programarea. "),
+    "search_knowledge": ("O clipă, verific. ", "Imediat, verific. "),
 }
 
 

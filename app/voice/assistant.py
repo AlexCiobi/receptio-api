@@ -85,12 +85,10 @@ async def build_assistant(business_id: str) -> dict:
             # the way numbers, dates and punctuation are read. 3 keeps it.
             "optimizeStreamingLatency": 3,
             # 0.5 let the greeting and the first answer sound like two
-            # different people; 0.7 was steady and flat ("mai smooth", he
-            # asked). Between the two.
-            "stability": 0.6,
-            "similarityBoost": 0.8,
-            # "Vorbește prea repede." ElevenLabs' range is 0.7–1.2.
-            "speed": 0.9,
+            # different people, Alexandru said. Higher is steadier between
+            # generations at some cost in expressiveness.
+            "stability": 0.7,
+            "similarityBoost": 0.75,
             # Vapi cuts the model's text into pieces for the voice, and by
             # default it cuts at commas too — "Am notat," and "un moment." were
             # synthesised as two utterances, which is why the comma had no

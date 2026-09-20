@@ -47,10 +47,6 @@ class ContactStore(Protocol):
         """Find or create the contact for this conversation; return its id."""
         ...
 
-    async def lookup(self, ctx: ChannelContext) -> str | None:
-        """The name the business already has for this channel identity, if any."""
-        ...
-
 
 @dataclass(frozen=True)
 class Dependencies:

@@ -138,22 +138,3 @@ def test_voice_confirms_with_the_name_asks_before_closing_and_never_guesses_a_do
     assert "nu încheia" in voice and "la revedere" in voice
     assert "doamna" in voice and "domnul" in voice and "genul" in voice
     assert "„doctor " in voice or "«doctor " in voice
-
-
-def test_a_known_caller_is_confirmed_by_name_not_asked():
-    """Alexandru's number has been in `contacts` since 15 September, and the
-    receptionist asked for his name on every call — then had the transcriber
-    garble it ("Ceva în Alexandru"). A caller the business already knows is
-    told to the model, in the uncached block, and confirmed rather than asked."""
-    blocks = build_system_prompt(make_kb(), Channel.VOICE, caller_name="Alexandru Ciobanu")
-    assert "Alexandru Ciobanu" not in blocks[0]["text"], "a name must never enter the cached prefix"
-    tail = blocks[1]["text"]
-    assert "Alexandru Ciobanu" in tail and "client existent" in tail.lower()
-    assert "nu-i cere numele" in tail.lower() or "nu îi cere numele" in tail.lower()
-    assert "Alexandru" not in build_system_prompt(make_kb(), Channel.VOICE)[1]["text"]
-
-
-def test_voice_style_asks_for_smooth_natural_speech():
-    voice = build_system_prompt(make_kb(), Channel.VOICE)[0]["text"].lower()
-    assert "natural" in voice and "fluent" in voice
-    assert "gramatical" in voice
