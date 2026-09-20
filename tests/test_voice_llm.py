@@ -19,9 +19,18 @@ from app.config import settings
 from app.models.conversation import Reply
 
 
+class _NoStore:
+    async def history(self, ctx):
+        return []
+
+    async def append(self, ctx, role, content, text=None):
+        pass
+
+
 class _Orchestrator:
     def __init__(self) -> None:
         self.seen = []
+        self.deps = type("D", (), {"conversations": _NoStore()})()
 
     async def respond_stream(self, ctx, text):
         self.seen.append((ctx, text))
@@ -211,7 +220,7 @@ def test_an_unfinished_sentence_makes_vapi_wait_for_the_rest(monkeypatch) -> Non
     rules = a["startSpeakingPlan"]["customEndpointingRules"]
     customer = [r for r in rules if r["type"] == "customer"]
     assert customer, "no customer rule"
-    unfinished = next(r for r in customer if r["timeoutSeconds"] >= 1.5)
+    unfinished = next(r for r in customer if r["timeoutSeconds"] >= 1.0)
     pattern = re.compile(unfinished["regex"], re.IGNORECASE)
     for cut in ("marți sau miercuri, pe la.", "Ăă, da. De.", "La 10:30, cu", "Aș vrea o programare pentru", "vreau"):
         assert pattern.search(cut), cut
@@ -249,3 +258,78 @@ def test_fillers_are_varied_across_the_pool() -> None:
     openings = {p.split()[0].lower().strip(",.") for pool in llm.FILLERS.values() for p in pool}
     assert len(openings) >= 4, openings
     assert any("acorda" in p for pool in llm.FILLERS.values() for p in pool), "the phrase Alexandru asked for"
+
+
+def test_fillers_are_whole_phrases_with_a_pause() -> None:
+    """"Imediat." was 0.1s of rushed audio on a real call: a one-word chunk is
+    read fast and flat. Every filler is at least two words with a comma, so
+    the voice has a phrase to shape."""
+    for pool in list(llm.FILLERS.values()) + list(llm.BRIDGE.values()):
+        for p in pool:
+            assert len(p.split()) >= 2 and "," in p, p
+
+
+def test_the_greeting_vapi_spoke_opens_our_record_once(client: TestClient) -> None:
+    """The model greeted twice on two calls in a row: Vapi speaks the greeting
+    before the model exists, so the model's own history started with the
+    caller's words and it opened with "Bună ziua" — whatever the prompt said.
+    The greeting Vapi sends us is written as the first assistant line, once,
+    however many speculative requests the first turn brings."""
+    class _Store:
+        rows = []
+
+        async def history(self, ctx):
+            return [{"role": r[0], "content": r[1]} for r in _Store.rows]
+
+        async def append(self, ctx, role, content, text=None):
+            _Store.rows.append((role, text or content))
+
+    client.app.state.orchestrator.deps = type("D", (), {"conversations": _Store()})()
+    body = {
+        "messages": [
+            {"role": "system", "content": "Recepționer."},
+            {"role": "assistant", "content": "Bună ziua, ați sunat la Clinica Test. Cu ce vă pot ajuta?"},
+            {"role": "user", "content": "Bună ziua. Aș dori un detartraj, vă rog."},
+        ],
+        "call": {"id": "call-greet"},
+    }
+    for _ in range(2):  # a speculative request and the real one
+        assert client.post(llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions", json=body).status_code == 200
+    greetings = [r for r in _Store.rows if r[0] == "assistant" and "ați sunat" in str(r[1])]
+    assert len(greetings) == 1, _Store.rows
+    assert _Store.rows[0] == greetings[0], "the greeting comes before anything else"
+
+
+def test_a_greeting_echo_is_not_spoken(client: TestClient) -> None:
+    """Defence for the same defect: if the model still opens with a greeting,
+    the caller does not hear it."""
+    class _Echo:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            for d in ("Bună ", "ziua. ", "Pentru ce zi ", "doriți programarea?"):
+                yield {"type": "text", "delta": d}
+            yield {"type": "done", "reply": Reply(text="")}
+
+    client.app.state.orchestrator = _Echo()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Bună ziua. Aș dori un detartraj, vă rog."}], "call": {"id": "call-echo"}},
+    )
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    spoken = said.split("<flush />")[-1].strip()
+    assert spoken.startswith("Pentru ce zi"), said
+    assert "Bună ziua" not in spoken
+
+
+def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypatch) -> None:
+    """"O zi bună vă dorim!" from the model hung up on a caller who still had
+    a question. And "doamna Dr. Marin" was heard as "doctorița" — the data
+    has no gender and the voice reads the abbreviation as it likes."""
+    a = _assistant_for_test(monkeypatch)
+    assert a["endCallPhrases"] == ["la revedere"]
+    reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
+    assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
+    assert a["voice"]["stability"] >= 0.65, "the first and second reply sounded like two voices"
+    rule = a["startSpeakingPlan"]["customEndpointingRules"][0]
+    assert rule["timeoutSeconds"] <= 1.2, "the rule cost every turn ~0.6s on a real call"

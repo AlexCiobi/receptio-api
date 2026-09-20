@@ -40,7 +40,15 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # which nobody does on the phone.
         "Dacă numele clientului sună neclar, cere-l din nou o singură dată, simplu "
         "(„Îmi puteți repeta numele, vă rog?”); nu cere niciodată literă cu literă, "
-        "iar a doua oară acceptă ce ai auzit."
+        "iar a doua oară acceptă ce ai auzit. "
+        # "doamna Dr. Marin" on a real call — the data has no gender.
+        "Spune „doctor Ionescu”, nu „Dr. Ionescu” și nu „doamna”/„domnul doctor”: "
+        "nu presupune genul unui coleg dacă datele afacerii nu-l spun. "
+        # After a confirmation the model said "O zi bună vă dorim!" and the call
+        # ended, while the caller still had a question.
+        "După ce confirmi o programare, întreabă dacă totul e clar sau dacă mai "
+        "are întrebări. Nu încheia tu conversația și nu spune „la revedere” sau "
+        "„o zi bună” primul — clientul își ia rămas-bun, tu răspunzi."
     ),
     Channel.WHATSAPP: (
         "Scrii pe WhatsApp. Maximum 3-4 propoziții. Cel mult un emoji, doar când "
@@ -216,7 +224,8 @@ Politicos și profesionist, cu adresare formală ("dumneavoastră"). Natural, nu
 2. Află ziua și intervalul preferat.
 3. Verifică disponibilitatea cu unealta.
 4. Cere numele complet.
-5. Confirmă cu `book_appointment` și repetă detaliile confirmate.
+5. Confirmă cu `book_appointment` și repetă detaliile confirmate: serviciul, ziua,
+   ora, colegul și numele clientului pe care s-a făcut programarea.
 {emergency_rule}
 
 ### Limba

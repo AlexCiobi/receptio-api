@@ -84,7 +84,10 @@ async def build_assistant(business_id: str) -> dict:
             # Level 4 also turns off ElevenLabs' text normaliser, and with it
             # the way numbers, dates and punctuation are read. 3 keeps it.
             "optimizeStreamingLatency": 3,
-            "stability": 0.5,
+            # 0.5 let the greeting and the first answer sound like two
+            # different people, Alexandru said. Higher is steadier between
+            # generations at some cost in expressiveness.
+            "stability": 0.7,
             "similarityBoost": 0.75,
             # Vapi cuts the model's text into pieces for the voice, and by
             # default it cuts at commas too — "Am notat," and "un moment." were
@@ -107,6 +110,10 @@ async def build_assistant(business_id: str) -> dict:
                 "formatPlan": {
                     "enabled": True,
                     "formattersEnabled": ["markdown", "newline", "stripAsterisk"],
+                    # The staff are stored as "Dr. Ionescu" and the voice
+                    # read the abbreviation as it liked — "doctorița", on a
+                    # real call. Spelled out, it is read as written.
+                    "replacements": [{"type": "exact", "key": "Dr.", "value": "doctor"}],
                 },
             },
         },
@@ -152,7 +159,11 @@ async def build_assistant(business_id: str) -> dict:
                     "type": "customer",
                     "regex": UNFINISHED_TAIL_REGEX,
                     "regexOptions": [{"type": "ignore-case", "enabled": True}],
-                    "timeoutSeconds": 2.0,
+                    # 2.0 on the first call with the rule, and transcriber
+                    # latency doubled on every turn, matching or not — the
+                    # rule is evaluated on partial transcripts too, which end
+                    # on these words all the time. A breath is shorter.
+                    "timeoutSeconds": 1.2,
                 }
             ],
         },
@@ -162,7 +173,10 @@ async def build_assistant(business_id: str) -> dict:
         "stopSpeakingPlan": {"numWords": 1, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
         "silenceTimeoutSeconds": 20,
         "maxDurationSeconds": 600,
-        "endCallPhrases": ["la revedere", "o zi bună", "mulțumesc, la revedere"],
+        # Only the explicit goodbye. "O zi bună vă dorim!" from the model,
+        # right after a confirmation, hung up on a caller who still had a
+        # question. The canned goodbyes in llm.py all end on "La revedere!".
+        "endCallPhrases": ["la revedere"],
         "backgroundSound": "off",
         "server": {"url": settings.public_url + "/webhooks/vapi"},
         "serverMessages": [

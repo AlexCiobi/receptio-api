@@ -62,16 +62,21 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: Varied by the opening word, not only by the whole phrase: on a real call
 #: four of six fillers began "Un moment" and that is what the caller heard,
 #: whatever followed. Each pool opens at least three different ways.
+#:
+#: Whole phrases, each with a comma. "Imediat." alone was 0.1s of audio on a
+#: real call — a one-word chunk is read fast and flat, and Alexandru heard it
+#: as rushed and run together. Two words and a comma give the voice a phrase
+#: to shape and a pause to take.
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
         "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
         "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
     ),
     "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, o caut. "),
-    "price": ("Vă spun imediat. ", "O clipă. ", "Un moment. ", "Imediat. "),
+    "price": ("Vă spun imediat, o clipă. ", "O clipă, vă rog. ", "Un moment, verific. ", "Imediat, vă spun. "),
     "default": (
-        "Un moment. ", "O clipă. ", "Imediat. ", "Un moment, vă rog. ",
-        "Vă rog să-mi acordați un moment. ", "O secundă. ",
+        "Un moment, vă rog. ", "O clipă, vă rog. ", "Imediat, vă rog. ",
+        "Vă rog să-mi acordați un moment, revin imediat. ", "O secundă, vă rog. ",
     ),
 }
 
@@ -136,6 +141,19 @@ GOODBYES = (
     "Cu plăcere, vă așteptăm. La revedere!",
     "Mulțumim și noi. O zi bună! La revedere!",
 )
+
+
+#: A greeting the model opens with, on a channel where the greeting was
+#: already spoken. Twice on two calls the model answered "Bună ziua. Aș dori
+#: un detartraj" with "Bună ziua." — a courtesy reflex the prompt did not
+#: cure — so the first words of a turn are held back until it is clear
+#: whether they are one.
+_GREETING_ECHO = re.compile(r"^\s*(bună\s+(ziua|seara|dimineața)|salut(are)?|bun[ăa])[\s!.,]*", re.IGNORECASE)
+_GREETING_HOLD = 24
+
+
+def strip_greeting_echo(text: str) -> str:
+    return _GREETING_ECHO.sub("", text, count=1)
 
 
 def is_farewell(text: str) -> bool:
@@ -210,6 +228,40 @@ def _remember(call_id: str, phrase: str) -> None:
         for key in list(_spoken)[:1000]:
             _spoken.pop(key, None)
     _spoken.setdefault(call_id, []).append(phrase)
+
+
+#: Calls whose greeting is already in our record. Vapi speaks the greeting
+#: before the model exists, and our history began with the caller's words —
+#: so the model, seeing no greeting of its own, greeted. The first turn's
+#: speculative requests all arrive before any of them completes, hence a
+#: process-level guard on top of the history check.
+_greeted: set[str] = set()
+
+
+def _vapi_greeting(messages: list[dict[str, Any]]) -> str | None:
+    """Vapi's firstMessage: the assistant line before the first user line."""
+    for m in messages:
+        if m.get("role") == "user":
+            return None
+        if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip():
+            return m["content"].strip()
+    return None
+
+
+async def _record_greeting(store, ctx: ChannelContext, messages: list[dict[str, Any]]) -> None:
+    """Write the greeting Vapi spoke as the first assistant line, once per call."""
+    if ctx.conversation_key in _greeted or sum(m.get("role") == "user" for m in messages) != 1:
+        return
+    greeting = _vapi_greeting(messages)
+    if not greeting:
+        return
+    _greeted.add(ctx.conversation_key)
+    if len(_greeted) > 2000:
+        for key in list(_greeted)[:1000]:
+            _greeted.discard(key)
+    if await store.history(ctx):
+        return
+    await store.append(ctx, role="assistant", content=[{"type": "text", "text": greeting}], text=greeting)
 
 
 #: Vapi accumulates LLM text before handing it to the voice, so a short filler
@@ -306,6 +358,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         return StreamingResponse(farewell(), media_type="text/event-stream")
 
     filler = filler_for(text, _spoken.get(ctx.conversation_key, []))
+    await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
     async def stream():
         spoken = False
@@ -314,6 +367,9 @@ async def chat_completions(request: Request, business_id: str, token: str):
             spoken = True
             _remember(ctx.conversation_key, filler)
             yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
+        # The model's first words are held until there are enough of them to
+        # tell a greeting echo from an answer; then sent, stripped if needed.
+        held: str | None = ""
 
         # The orchestrator is drained by a task into a queue, so waiting for
         # the next event with a timeout cannot cancel the generator itself —
@@ -343,6 +399,15 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     break
                 if event["type"] == "text":
                     spoken = True
+                    if held is not None:
+                        held += event["delta"]
+                        if len(held) < _GREETING_HOLD:
+                            continue
+                        delta, held = strip_greeting_echo(held), None
+                        if not delta:
+                            continue
+                        yield _chunk(chunk_id, model_name, {"content": delta})
+                        continue
                     yield _chunk(chunk_id, model_name, {"content": event["delta"]})
                 elif event["type"] == "tool" and not spoken:
                     # No filler went out (a short ack, say) and the model went
@@ -356,6 +421,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
         finally:
             if not task.done():
                 task.cancel()
+        if held:
+            yield _chunk(chunk_id, model_name, {"content": strip_greeting_echo(held)})
         yield _chunk(chunk_id, model_name, {}, "stop")
         yield "data: [DONE]\n\n"
 
