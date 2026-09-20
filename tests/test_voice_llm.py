@@ -410,3 +410,33 @@ def test_no_hook_ever_hangs_up_on_a_caller(monkeypatch) -> None:
         assert not any(d.get("type") == "tool" and d["tool"]["type"] == "endCall" for d in h["do"]), h
     assert a["silenceTimeoutSeconds"] >= 30
     assert a["transcriber"]["fallbackPlan"]["transcribers"][0]["provider"] == "azure"
+
+
+def test_a_statement_ending_on_a_verb_or_noun_is_finished() -> None:
+    """"…cel mai bun pe care îl aveți." waited the grace period on a real call."""
+    for text in ("vreau la un medic top, cel mai top medic pe care îl aveți.", "Da, vreau.", "La ora nouă e bine.", "Îmi spuneți numele."):
+        assert not llm.looks_unfinished(text), text
+    for text in ("Aș vrea marți sau miercuri, pe la.", "La 10:30, cu", "Aș vrea o programare pentru", "Ăă, da. De."):
+        assert llm.looks_unfinished(text), text
+    assert llm.UNFINISHED_GRACE <= 1.0
+
+
+def test_no_more_questions_is_a_goodbye_without_a_filler() -> None:
+    for text in ("Nu mai am nicio întrebare.", "Nu, e totul clar.", "Nu mai am întrebări, mulțumesc."):
+        assert llm.is_farewell(text), text
+        assert llm.filler_for(text, []) is None, text
+    assert not llm.is_farewell("E clar, și cât costă?")
+
+
+def test_a_short_statement_gets_no_filler_but_a_long_one_or_a_question_does() -> None:
+    assert llm.filler_for("Nu mai am nimic de adăugat acum.", []) is None
+    assert llm.filler_for("Perfect, perfect. Dar între ora zece și unsprezece pot face pe acolo. Aveți sală de așteptare?", []) in llm.FILLERS["default"]
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
+
+
+def test_a_name_after_the_name_was_asked_gets_the_booking_bridge_at_once() -> None:
+    """Three seconds of nothing between "Teodor Alexandru." and the bridge."""
+    asked = "Îmi puteți spune numele complet, pentru cele două programări?"
+    assert llm.filler_for("Teodor Alexandru.", [], asked) in llm.BRIDGE["book_appointment"]
+    assert llm.filler_for("Teodor Alexandru.", [], "Vi se potrivește?") is None
+    assert llm.filler_for("Cât costă?", [], asked) is None or llm.filler_for("Cât costă?", [], asked) in llm.FILLERS["price"]

@@ -108,13 +108,15 @@ _CLOSING_WORDS = (
 #: cu Dr. Ionescu". A filler spoken into that pause talks over them. Twice on
 #: one call. So a turn that reads unfinished gets no filler; if it really was
 #: the whole turn, the model answers it a second later anyway.
+#: Function words only. Verbs and nouns were in this list once ("aveți",
+#: "e", "sunt", "vreau", "ora", "numele") and they end Romanian sentences
+#: all the time — "cel mai bun pe care îl aveți." waited the grace period
+#: on a real call, and the caller waited five seconds for the first word.
 _UNFINISHED_TAIL = {
     "ă", "ăă", "ăăă", "â", "î", "îî", "hm", "hmm", "mm", "ee", "eee", "deci", "păi", "pai", "adică", "adica", "gen",
-    "și", "si", "sau", "dar", "însă", "insa", "că", "ca", "să", "sa", "dacă", "daca", "când", "cand", "unde", "care", "cum", "pentru", "deoarece", "fiindcă", "iar",
+    "și", "si", "sau", "dar", "însă", "insa", "că", "ca", "să", "sa", "dacă", "daca", "pentru", "deoarece", "fiindcă", "iar",
     "la", "pe", "cu", "de", "din", "în", "in", "spre", "despre", "fără", "fara", "între", "intre", "după", "dupa", "înainte", "inainte", "până", "pana", "către", "catre", "prin",
-    "un", "o", "niște", "niste", "vreo", "vreun", "cam", "mai", "foarte", "cel", "cea", "cei", "cele",
-    "vreau", "doresc", "aș", "as", "pot", "trebuie", "prefer", "este", "e", "sunt", "am", "avem", "aveți", "aveti", "îmi", "imi", "mi",
-    "ora", "ziua", "data", "numele", "doamna", "domnul", "doctor", "doctorul", "dr",
+    "un", "o", "niște", "niste", "vreo", "vreun", "cam", "mai", "foarte", "cel", "cea", "cei", "cele", "dr",
 }
 
 #: One-word answers to a question of ours: the model replies in a breath.
@@ -134,6 +136,10 @@ _FAREWELLS = (
 _CLOSERS = (
     " atât ", " atat ", "asta e tot", "asta-i tot", "asta ar fi tot", "nimic altceva", "am terminat",
     "închide apelul", "inchide apelul", "închideți", "inchideti", "poți închide", "poti inchide", "închide te rog", "inchide te rog",
+    # "Nu mai am nicio întrebare." got "Imediat, vă rog." and then the model.
+    "nu mai am întrebări", "nu mai am intrebari", "nu mai am nicio întrebare", "nu mai am nicio intrebare",
+    "nicio întrebare", "nicio intrebare", "nicio altă întrebare", "nicio alta intrebare", "nu mai am nimic",
+    "e totul clar", "totul e clar", "totul este clar", "este totul clar", "e clar", "am înțeles totul", "am inteles totul",
 )
 GOODBYES = (
     "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
@@ -208,7 +214,7 @@ def speak_numbers(text: str) -> str:
 #: cost about a second on every turn. Here it costs only the unfinished
 #: ones: if the caller goes on, Vapi cancels this request and sends the
 #: whole sentence; if they really stopped, the answer is a moment late.
-UNFINISHED_GRACE = 1.2
+UNFINISHED_GRACE = 0.9
 
 
 def is_farewell(text: str) -> bool:
@@ -239,7 +245,13 @@ def looks_unfinished(text: str) -> bool:
     return words[-1] in _UNFINISHED_TAIL
 
 
-def filler_for(text: str, spoken_before: list[str]) -> str | None:
+#: What the receptionist asked last. A name given after "numele
+#: dumneavoastră complet?" goes straight to the diary, and the caller heard
+#: three seconds of nothing before the bridge on a real call.
+_NAME_ASKED = ("numele", "nume complet", "cum vă numiți", "cum va numiti")
+
+
+def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> str | None:
     """The acknowledgement for this turn, or None if the turn wants none."""
     # Words are matched with their surrounding spaces ("luni ", " loc "), so
     # punctuation is turned into spaces first: "luni." must still be Monday.
@@ -249,11 +261,13 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
     # Short turns — a name, "niciuna", "la zece" — are answered by the model in
     # about a second; a filler there is noise, and on a fragment it is an
     # interruption. Three words is where a request begins to take shape.
-    if len(words) < 3 or all(w in _ACKS for w in words):
+    if all(w in _ACKS for w in words):
         return None
-    if looks_unfinished(text):
+    if any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS):
         return None
-    if any(w in t for w in _CLOSING_WORDS):
+    if any(k in asked_before.lower() for k in _NAME_ASKED) and len(words) <= 4 and not any(w in t for w in _LOOKUP_WORDS + _PRICE_WORDS):
+        return _pick(BRIDGE["book_appointment"], spoken_before)
+    if len(words) < 3 or looks_unfinished(text):
         return None
     if any(w in t for w in _CANCEL_WORDS):
         kind = "cancel"
@@ -261,8 +275,12 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
         kind = "lookup"
     elif any(w in t for w in _PRICE_WORDS):
         kind = "price"
-    else:
+    elif len(words) >= 6 or "?" in text:
+        # A short statement with nothing asked ("Nu mai am nimic de zis.")
+        # is answered in a breath; "Imediat, vă rog" before it is noise.
         kind = "default"
+    else:
+        return None
     return _pick(FILLERS[kind], spoken_before)
 
 
@@ -352,6 +370,13 @@ def llm_url(business_id: str) -> str:
     return f"{settings.public_url.rstrip('/')}/voice/llm/{business_id}/{url_token(business_id)}"
 
 
+def _last_assistant_text(messages: list[dict[str, Any]]) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "assistant" and isinstance(m.get("content"), str):
+            return m["content"]
+    return ""
+
+
 def _last_user_text(messages: list[dict[str, Any]]) -> str:
     for m in reversed(messages):
         if m.get("role") == "user":
@@ -418,7 +443,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(farewell(), media_type="text/event-stream")
 
-    filler = filler_for(text, _spoken.get(ctx.conversation_key, []))
+    filler = filler_for(text, _spoken.get(ctx.conversation_key, []), _last_assistant_text(messages))
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
     async def stream():
