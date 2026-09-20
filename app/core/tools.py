@@ -90,9 +90,13 @@ def build_tools(kb: KnowledgeBase) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Numele complet al clientului.",
                     },
-                    "staff_id": {
+                    "staff": {
                         "type": "string",
-                        "description": "Membrul echipei, dacă a fost cerut explicit.",
+                        "description": (
+                            f"Colegul cu care a fost oferit intervalul, exact cum l-a "
+                            f"returnat {FIND_SLOTS} (de ex. „Dr. Ionescu”), sau cel cerut "
+                            "explicit de client. Fără el programarea cade pe oricine e liber."
+                        ),
                     },
                     "customer_phone": {
                         "type": "string",
@@ -213,6 +217,25 @@ class ToolDispatcher:
                 return service.id
         return None
 
+    def _staff_id(self, name: str | None) -> str | None:
+        """"Dr. Marin" -> the id the booking layer wants.
+
+        The diary names people and the model repeats the name; a `staff_id`
+        the model never saw was left out every time, and the doctor offered
+        was not the doctor booked.
+        """
+        if not name:
+            return None
+        wanted = name.strip().casefold()
+        strip = lambda n: n.casefold().replace("dr.", "").replace("doctor", "").replace("doctorul", "").strip()  # noqa: E731
+        for member in self._kb.staff:
+            if member.name.casefold() == wanted or strip(member.name) == strip(name):
+                return member.id
+        for member in self._kb.staff:
+            if strip(member.name) and (strip(member.name) in wanted or wanted in member.name.casefold()):
+                return member.id
+        return None
+
     async def dispatch(self, name: str, args: dict[str, Any]) -> str:
         """Run one tool call and return its result as a JSON string."""
         try:
@@ -269,7 +292,7 @@ class ToolDispatcher:
                 contact_id,
                 self._service_id(args.get("service")),
                 starts_at,
-                args.get("staff_id"),
+                self._staff_id(args.get("staff")),
                 str(self._ctx.channel),
             )
             if not result.ok:

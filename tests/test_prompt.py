@@ -45,8 +45,8 @@ def test_current_time_is_outside_the_cached_prefix():
     which invalidated the prompt cache on every single request."""
     blocks = build_system_prompt(make_kb(), Channel.WHATSAPP)
 
-    assert "Data și ora curentă" in blocks[1]["text"]
-    assert "Data și ora curentă" not in blocks[0]["text"]
+    assert "Azi este" in blocks[1]["text"]
+    assert "Azi este" not in blocks[0]["text"]
 
 
 def test_cached_prefix_is_byte_identical_across_calls():
@@ -138,3 +138,22 @@ def test_voice_confirms_with_the_name_asks_before_closing_and_never_guesses_a_do
     assert "nu încheia" in voice and "la revedere" in voice
     assert "doamna" in voice and "domnul" in voice and "genul" in voice
     assert "„doctor " in voice or "«doctor " in voice
+
+
+def test_the_date_is_spelled_out_in_romanian_with_tomorrow_named():
+    """"Deci rămâne mâine la 9?" — "Nu, programarea este luni, nu mâine." The
+    prompt said "2026-09-20 (Sunday)" and left the model to work out that
+    tomorrow is Monday. It gets told."""
+    from datetime import datetime
+    from unittest.mock import patch
+
+    from app.core import prompt as mod
+
+    fixed = datetime(2026, 9, 20, 23, 41, tzinfo=__import__("zoneinfo").ZoneInfo("Europe/Bucharest"))
+    with patch.object(mod, "datetime") as dt:
+        dt.now.return_value = fixed
+        tail = build_system_prompt(make_kb(), Channel.VOICE)[1]["text"]
+    assert "duminică, 20 septembrie 2026" in tail
+    assert "Mâine este luni, 21 septembrie" in tail
+    assert "Poimâine este marți, 22 septembrie" in tail
+    assert "Sunday" not in tail

@@ -464,3 +464,21 @@ def test_asking_for_a_moment_is_answered_with_patience_not_the_model(client: Tes
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
     assert said in llm.THINKING_ACKS
     assert not orch.seen, "the model is not called"
+
+
+def test_a_goodbye_waits_a_moment_before_it_ends_the_call(client: TestClient, monkeypatch) -> None:
+    """"Nu, atât." — pause — "Deci rămâne mâine la 9, nu?" The canned goodbye
+    for "Nu, atât." carries the end-call phrase; spoken on that speculative
+    request it would have hung up mid-sentence. It waits, so a continuation
+    cancels it."""
+    import time
+
+    monkeypatch.setattr(llm, "GOODBYE_GRACE", 0.3)
+    t0 = time.monotonic()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Nu, atât."}], "call": {"id": "call-bye-grace"}},
+    )
+    assert time.monotonic() - t0 >= 0.3
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    assert said in llm.GOODBYES

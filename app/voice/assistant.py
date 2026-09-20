@@ -164,7 +164,9 @@ async def build_assistant(business_id: str) -> dict:
         # too and cost about a second on every turn of two real calls. The
         # wait for the rest of a sentence lives in llm.py (UNFINISHED_GRACE),
         # where it costs only the turns that read unfinished.
-        "startSpeakingPlan": {"waitSeconds": 0.5},
+        # 0.7: "la început iar a intrat peste mine" — a longer margin after
+        # the caller's last word, at 0.2s per turn.
+        "startSpeakingPlan": {"waitSeconds": 0.7},
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).

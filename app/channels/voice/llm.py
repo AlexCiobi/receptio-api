@@ -217,6 +217,11 @@ def speak_numbers(text: str) -> str:
 #: ones: if the caller goes on, Vapi cancels this request and sends the
 #: whole sentence; if they really stopped, the answer is a moment late.
 UNFINISHED_GRACE = 0.9
+#: Before a canned goodbye or "Sigur, vă aștept.": "Nu, atât." — pause —
+#: "Deci rămâne mâine la 9, nu?" on a real call. The goodbye carries the
+#: end-call phrase; spoken on that speculative request it would have hung
+#: up mid-sentence. A moment's wait lets the continuation cancel it.
+GOODBYE_GRACE = 1.0
 #: Longer when the turn ends in a hesitation: the caller is thinking, and
 #: an answer to "Aș vrea să spun..." is worse than a longer pause.
 HESITATION_GRACE = 2.5
@@ -477,6 +482,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         ack = random.choice(THINKING_ACKS)
 
         async def wait():
+            await asyncio.sleep(GOODBYE_GRACE)
             yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ack})
             yield _chunk(chunk_id, model_name, {}, "stop")
             yield "data: [DONE]\n\n"
@@ -487,6 +493,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         goodbye = random.choice(GOODBYES)
 
         async def farewell():
+            await asyncio.sleep(GOODBYE_GRACE)
             yield _chunk(chunk_id, model_name, {"role": "assistant", "content": goodbye})
             yield _chunk(chunk_id, model_name, {}, "stop")
             yield "data: [DONE]\n\n"

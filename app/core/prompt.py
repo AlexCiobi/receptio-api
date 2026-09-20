@@ -17,7 +17,7 @@ changes per-request must live in block [1], after the breakpoint.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.models.conversation import Channel
@@ -151,6 +151,30 @@ def build_business_context(kb: KnowledgeBase) -> str:
     return "\n\n".join(section for section in sections if section)
 
 
+_DAYS = ("luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică")
+_MONTHS = ("ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie")
+
+
+def _ro_date(d: datetime) -> str:
+    return f"{_DAYS[d.weekday()]}, {d.day} {_MONTHS[d.month - 1]} {d.year}"
+
+
+def _render_now(now: datetime, timezone: str) -> str:
+    """Today, tomorrow and the day after, spelled out in Romanian.
+
+    "Deci rămâne mâine la 9?" — "Nu, programarea este luni, nu mâine." The
+    prompt said "2026-09-20 (Sunday)" and left the model to work out that
+    tomorrow is Monday; on a Sunday night it did not.
+    """
+    tomorrow = now + timedelta(days=1)
+    after = now + timedelta(days=2)
+    return (
+        f"Azi este {_ro_date(now)}, ora {now.strftime('%H:%M')} (fus orar {timezone}). "
+        f"Mâine este {_ro_date(tomorrow)}. Poimâine este {_ro_date(after)}. "
+        f"Când clientul spune „mâine” sau „poimâine”, folosește exact aceste zile."
+    )
+
+
 def build_system_prompt(kb: KnowledgeBase, channel: Channel) -> list[dict]:
     """Build the system blocks for one business on one channel.
 
@@ -243,10 +267,7 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
 {greeting_rule}"""
 
     now = datetime.now(ZoneInfo(kb.timezone))
-    volatile = (
-        f"Data și ora curentă: {now.strftime('%Y-%m-%d %H:%M')} "
-        f"({now.strftime('%A')}, fus orar {kb.timezone})."
-    )
+    volatile = _render_now(now, kb.timezone)
 
     return [
         {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
