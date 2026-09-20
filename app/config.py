@@ -28,7 +28,11 @@ class Settings(BaseSettings):
     #: one of those seconds; the difference in answer quality on "cât costă o
     #: consultație" they do not.
     voice_model: str = "claude-sonnet-5"
-    voice_id: str = "21m00Tcm4TlvDq8ikWAM"
+    #: ElevenLabs voice. Chosen by Alexandru on 2026-09-20 from the voice
+    #: library: a warm female voice recorded in Romanian. Before it, the
+    #: default was Rachel (21m00Tcm4TlvDq8ikWAM), an English voice reading
+    #: Romanian text. Synthesised on Vapi's own ElevenLabs key.
+    voice_id: str = "k1tFw6wFoibtJrwu6GTz"
 
     # --- messaging fallbacks ---
     twilio_sid: str = ""
