@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -131,11 +132,16 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "tool-calls" not in a["serverMessages"]
 
 
-def test_every_substantive_turn_gets_an_immediate_specific_filler() -> None:
+def test_only_turns_that_need_the_diary_get_a_filler() -> None:
+    """With the prompt cache warm the model answers a plain question in
+    ~250ms; a filler there is spoken right before the answer and sounds like
+    padding — "nu înainte sau aproape înainte să spună el ce are de zis". Only
+    a turn that will go to the diary (3–6s) earns one."""
     assert llm.filler_for("Vreau o programare mâine dimineață", []) in llm.FILLERS["lookup"]
     assert llm.filler_for("Aș vrea să anulez programarea de joi", []) in llm.FILLERS["cancel"]
-    assert llm.filler_for("Cât costă un detartraj acolo?", []) in llm.FILLERS["price"]
-    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
+    assert llm.filler_for("Cât costă un detartraj acolo?", []) is None
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) is None
+    assert llm.filler_for("Puteți repeta, vă rog, ora? Mai clar.", []) is None
 
 
 def test_no_filler_ever_starts_with_yes() -> None:
@@ -209,26 +215,6 @@ def _assistant_for_test(monkeypatch) -> dict:
     return asyncio.run(mod.build_assistant("b1"))
 
 
-def test_an_unfinished_sentence_makes_vapi_wait_for_the_rest(monkeypatch) -> None:
-    """A real call: "marți sau miercuri, pe la." — Soniox closed the turn in the
-    pause before "prânz", and the receptionist asked morning or afternoon. The
-    rule with the highest precedence in Vapi's endpointing is a regex on the
-    caller's transcript; a turn that ends on a word no sentence ends on waits."""
-    import re
-
-    a = _assistant_for_test(monkeypatch)
-    rules = a["startSpeakingPlan"]["customEndpointingRules"]
-    customer = [r for r in rules if r["type"] == "customer"]
-    assert customer, "no customer rule"
-    unfinished = next(r for r in customer if r["timeoutSeconds"] >= 1.0)
-    pattern = re.compile(unfinished["regex"], re.IGNORECASE)
-    for cut in ("marți sau miercuri, pe la.", "Ăă, da. De.", "La 10:30, cu", "Aș vrea o programare pentru", "vreau"):
-        assert pattern.search(cut), cut
-    for whole in ("Vreau la prânz.", "Ciobanu Alexandru.", "Da.", "Cât costă un detartraj?", "Marți la 12:30 e ok."):
-        assert not pattern.search(whole), whole
-    assert unfinished["timeoutSeconds"] <= 3
-
-
 def test_vapi_does_not_reformat_romanian_text_for_the_voice(monkeypatch) -> None:
     """Vapi's formatters are English ones — colons become periods, "14:00"
     becomes "14", dates are rewritten — and on a real call the model's
@@ -246,7 +232,7 @@ def test_no_opening_word_repeats_back_to_back() -> None:
     repetition, not the wording. Two phrases that start the same way are the
     same phrase to a listener."""
     spoken: list[str] = []
-    for text in ("Aveți liber vineri?", "Cât costă un detartraj acolo?", "Aveți parcare la clinică acolo?") * 6:
+    for text in ("Aveți liber vineri?", "Vreau să anulez programarea de joi", "Aveți loc luni dimineață?") * 6:
         phrase = llm.filler_for(text, spoken)
         assert phrase is not None
         head = phrase.split()[0].lower().strip(",.")
@@ -331,5 +317,95 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
     assert a["voice"]["stability"] >= 0.65, "the first and second reply sounded like two voices"
-    rule = a["startSpeakingPlan"]["customEndpointingRules"][0]
-    assert rule["timeoutSeconds"] <= 1.2, "the rule cost every turn ~0.6s on a real call"
+    assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
+
+
+def test_a_closing_without_a_question_ends_the_call() -> None:
+    """"Nu, atât. Mulțumesc frumos." got "Vă așteptăm mâine" and the line
+    stayed open; "te rog închide apelul" got a filler and "O zi bună" without
+    the end-call phrase. A caller who says they are done is answered with a
+    goodbye that ends the call."""
+    for text in ("Nu, atât. Mulțumesc frumos.", "Nu, te rog închide apelul.", "Asta e tot, mulțumesc.", "Nimic altceva."):
+        assert llm.is_farewell(text), text
+    for text in ("Mulțumesc.", "Atât costă?", "Nu, și cât durează?"):
+        assert not llm.is_farewell(text), text
+
+
+def test_times_are_spoken_in_words() -> None:
+    """"la ora 09:00" was read so fast the caller asked for it again. Digits
+    are the voice's to rush; words it reads at the pace of speech."""
+    f = llm.speak_numbers
+    assert f("mâine la ora 09:00 dimineața") == "mâine la ora nouă dimineața"
+    assert f("La 12:30 este posibil?") == "La douăsprezece și jumătate este posibil?"
+    assert f("marți la 13:15, cu doctor Ionescu") == "marți la treisprezece și un sfert, cu doctor Ionescu"
+    assert f("liber între 16:45 și 18:05") == "liber între șaisprezece și patruzeci și cinci și optsprezece și cinci"
+    assert f("ora 9 sau ora 14") == "ora nouă sau ora paisprezece"
+    assert f("costă 350 de lei, pe 22 septembrie") == "costă 350 de lei, pe 22 septembrie", "prices and dates are left alone"
+
+
+def test_a_time_split_across_deltas_is_still_spoken_in_words(client: TestClient) -> None:
+    class _Split:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            for d in ("Avem loc mâine la ora 0", "9", ":", "30, cu doctor Ionescu. ", "Vă convine?"):
+                yield {"type": "text", "delta": d}
+            yield {"type": "done", "reply": Reply(text="")}
+
+    client.app.state.orchestrator = _Split()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Aveți liber mâine dimineață?"}], "call": {"id": "call-split"}},
+    )
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    spoken = said.split("<flush />")[-1].strip()
+    assert spoken == "Avem loc mâine la ora nouă și jumătate, cu doctor Ionescu. Vă convine?", said
+
+
+def test_an_unfinished_turn_waits_for_the_rest_before_the_model(client: TestClient, monkeypatch) -> None:
+    """"marți sau miercuri, pe la." — the caller was still talking. Vapi's own
+    endpointing rule for this cost a second on every turn, so the wait lives
+    here: on a turn that reads unfinished, the model is not called for a
+    moment. If the caller goes on, Vapi cancels this request and sends the
+    whole sentence; if not, the answer is a moment late."""
+    import time
+
+    monkeypatch.setattr(llm, "UNFINISHED_GRACE", 0.3)
+    orch = client.app.state.orchestrator
+    t0 = time.monotonic()
+    client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Aș vrea marți sau miercuri, pe la."}], "call": {"id": "call-grace"}},
+    )
+    assert time.monotonic() - t0 >= 0.3
+    assert orch.seen and orch.seen[-1][1].endswith("pe la.")
+    t0 = time.monotonic()
+    client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Vreau la prânz."}], "call": {"id": "call-grace"}},
+    )
+    assert time.monotonic() - t0 < 0.3
+
+
+def test_bridges_name_the_appointment_not_the_caller() -> None:
+    """"O clipă, o trec în agendă." right after "Alexandru Ciobanu." — "o" was
+    the appointment, but the caller had just said his name."""
+    for pool in llm.BRIDGE.values():
+        for p in pool:
+            assert not re.search(r"\b(o|îl|il|le)\s+(trec|notez|anulez|caut)\b", p.lower()), p
+
+
+def test_silence_is_asked_about_then_ends_the_call(monkeypatch) -> None:
+    """A caller who says nothing for a quarter of a minute is not waited on
+    for three: after 8s the receptionist asks if they are there; after a
+    second silence she says goodbye and ends the call."""
+    a = _assistant_for_test(monkeypatch)
+    hooks = [h for h in a["hooks"] if h["on"] == "customer.speech.timeout"]
+    assert len(hooks) == 2
+    ask, end = sorted(hooks, key=lambda h: h["options"]["timeoutSeconds"])
+    assert 5 <= ask["options"]["timeoutSeconds"] <= 10
+    assert ask["do"][0]["type"] == "say"
+    assert end["options"]["timeoutSeconds"] <= 20
+    assert any(d["type"] == "tool" and d["tool"]["type"] == "endCall" for d in end["do"])
+    assert any(d["type"] == "say" and "la revedere" in d["exact"].lower() for d in end["do"])
+    assert a["silenceTimeoutSeconds"] <= 30

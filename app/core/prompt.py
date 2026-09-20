@@ -28,7 +28,10 @@ _CHANNEL_STYLE: dict[Channel, str] = {
     Channel.VOICE: (
         "Vorbești la telefon. Răspunsuri foarte scurte, o singură idee pe replică, "
         "maximum două propoziții. Fără emoji, fără liste, fără formatare. "
-        "Rostește numerele pe cifre, rar. "
+        # "la ora 09:00" was read too fast to catch; the voice endpoint also
+        # rewrites clock times into words, this keeps the model from padding.
+        "Orele le spui ca în vorbire: „ora nouă”, „nouă și jumătate”, "
+        "„treisprezece și un sfert” — niciodată „09:00”. "
         # The voice endpoint says "un moment" the instant the caller stops
         # talking; on a real call the model then opened with "Vă spun imediat"
         # and the caller heard two fillers in a row. And "Bună ziua" answered
@@ -48,7 +51,9 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # ended, while the caller still had a question.
         "După ce confirmi o programare, întreabă dacă totul e clar sau dacă mai "
         "are întrebări. Nu încheia tu conversația și nu spune „la revedere” sau "
-        "„o zi bună” primul — clientul își ia rămas-bun, tu răspunzi."
+        "„o zi bună” primul — clientul își ia rămas-bun, tu răspunzi. Când clientul "
+        "spune că asta e tot sau mulțumește la final, răspunde scurt și încheie cu "
+        "„La revedere!”."
     ),
     Channel.WHATSAPP: (
         "Scrii pe WhatsApp. Maximum 3-4 propoziții. Cel mult un emoji, doar când "

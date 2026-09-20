@@ -67,17 +67,18 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: real call — a one-word chunk is read fast and flat, and Alexandru heard it
 #: as rushed and run together. Two words and a comma give the voice a phrase
 #: to shape and a pause to take.
+#:
+#: Only for a turn that will go to the diary. With the prompt cache warm the
+#: model answers a plain question in 220–600ms, and a filler there came out
+#: glued to the answer — "Un moment, vă rog. Da. Mâine, luni…" — which the
+#: caller heard as padding. A look-up or a cancellation takes 3–6s (two model
+#: rounds and the database); that is the silence worth filling.
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
         "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
         "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
     ),
-    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, o caut. "),
-    "price": ("Vă spun imediat, o clipă. ", "O clipă, vă rog. ", "Un moment, verific. ", "Imediat, vă spun. "),
-    "default": (
-        "Un moment, vă rog. ", "O clipă, vă rog. ", "Imediat, vă rog. ",
-        "Vă rog să-mi acordați un moment, revin imediat. ", "O secundă, vă rog. ",
-    ),
+    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, caut programarea. "),
 }
 
 _LOOKUP_WORDS = (
@@ -111,20 +112,6 @@ _UNFINISHED_TAIL = {
     "ora", "ziua", "data", "numele", "doamna", "domnul", "doctor", "doctorul", "dr",
 }
 
-#: The same list, as the regex Vapi evaluates on the caller's live transcript
-#: (`startSpeakingPlan.customEndpointingRules`, JavaScript `RegExp.test`). On a
-#: real call the transcriber closed the turn at "marți sau miercuri, pe la." —
-#: in the breath before "prânz" — and the receptionist asked morning or
-#: afternoon. Suppressing our filler could not help; the turn was already
-#: over. A rule here has the highest precedence in Vapi's endpointing, so a
-#: turn that ends on one of these words waits for the rest. Trailing
-#: punctuation is allowed because the transcript arrives as "pe la.".
-UNFINISHED_TAIL_REGEX = (
-    "(^|[\\s,.;:!?\"'])("
-    + "|".join(sorted(_UNFINISHED_TAIL, key=len, reverse=True))
-    + ")[\\s.,;:!?]*$"
-)
-
 #: One-word answers to a question of ours: the model replies in a breath.
 _ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo", "niciuna", "niciunul", "nimic"}
 
@@ -135,6 +122,13 @@ _FAREWELLS = (
     "la revedere", "revedere", "o zi bun", "o zi frumoas", "o zi plăcut", "o zi placut",
     "o seară bun", "o seara bun", "o seară frumoas", "o seara frumoas", "o seară plăcut", "o seara placut",
     "toate cele", "numai bine", " pa ", "pa pa",
+)
+#: "That is all" — a closing with nothing asked. "Nu, atât. Mulțumesc frumos."
+#: was answered "Vă așteptăm mâine" and the line stayed open; "te rog închide
+#: apelul" got a filler. Either is a goodbye, whether or not the word is said.
+_CLOSERS = (
+    " atât ", " atat ", "asta e tot", "asta-i tot", "asta ar fi tot", "nimic altceva", "am terminat",
+    "închide apelul", "inchide apelul", "închideți", "inchideti", "poți închide", "poti inchide", "închide te rog", "inchide te rog",
 )
 GOODBYES = (
     "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
@@ -156,6 +150,62 @@ def strip_greeting_echo(text: str) -> str:
     return _GREETING_ECHO.sub("", text, count=1)
 
 
+#: Times in words. "la ora 09:00" was read so fast the caller asked for it
+#: again; digits are the voice's to rush, words it reads at the pace of
+#: speech. Only clock times and hours after "ora"/"la": prices, dates and
+#: durations read fine as digits.
+_HOURS = (
+    "zero", "unu", "două", "trei", "patru", "cinci", "șase", "șapte", "opt", "nouă", "zece",
+    "unsprezece", "douăsprezece", "treisprezece", "paisprezece", "cincisprezece", "șaisprezece",
+    "șaptesprezece", "optsprezece", "nouăsprezece", "douăzeci", "douăzeci și unu", "douăzeci și două", "douăzeci și trei",
+)
+_TENS = {2: "douăzeci", 3: "treizeci", 4: "patruzeci", 5: "cincizeci"}
+
+
+def _minutes(m: int) -> str:
+    if m == 15:
+        return "și un sfert"
+    if m == 30:
+        return "și jumătate"
+    if m < 20:
+        return "și " + _HOURS[m]
+    tens, units = divmod(m, 10)
+    return "și " + _TENS[tens] + (f" și {_HOURS[units]}" if units else "")
+
+
+def _clock(match: re.Match) -> str:
+    h, m = int(match.group(1)), int(match.group(2))
+    if h > 23 or m > 59:
+        return match.group(0)
+    return _HOURS[h] + (f" {_minutes(m)}" if m else "")
+
+
+def _bare_hour(match: re.Match) -> str:
+    h = int(match.group(2))
+    return match.group(1) + (_HOURS[h] if h <= 23 else match.group(2))
+
+
+_CLOCK = re.compile(r"\b(\d{1,2})[:.](\d{2})\b")
+_BARE_HOUR = re.compile(r"(\b(?:ora|la|de la|până la|pana la)\s+)(\d{1,2})\b(?![:.]\d)")
+#: A tail that may still be growing into a time — held for the next delta.
+_NUMBER_TAIL = re.compile(r"(\d{1,2}[:.]?\d{0,2}|\b(?:ora|la)\s*)$")
+
+
+def speak_numbers(text: str) -> str:
+    """Clock times and hours as the receptionist would say them."""
+    return _BARE_HOUR.sub(_bare_hour, _CLOCK.sub(_clock, text))
+
+
+#: How long a turn that reads unfinished waits before the model is called.
+#: "marți sau miercuri, pe la." — the caller was still talking. Vapi's own
+#: endpointing rule for this (a regex on the live transcript) was evaluated
+#: on partial transcripts too, which end on these words all the time, and
+#: cost about a second on every turn. Here it costs only the unfinished
+#: ones: if the caller goes on, Vapi cancels this request and sends the
+#: whole sentence; if they really stopped, the answer is a moment late.
+UNFINISHED_GRACE = 1.2
+
+
 def is_farewell(text: str) -> bool:
     """A turn that is only a goodbye, with nothing else in it to answer.
 
@@ -166,10 +216,10 @@ def is_farewell(text: str) -> bool:
     """
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     t = " " + " ".join(cleaned.split()) + " "
-    if not any(f in t for f in _FAREWELLS):
+    if not any(f in t for f in _FAREWELLS) and not any(c in t for c in _CLOSERS):
         return False
     # Anything that asks for something means the goodbye is not the whole turn.
-    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ", "?"))
+    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ")) and "?" not in text
 
 
 def looks_unfinished(text: str) -> bool:
@@ -197,14 +247,10 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
     if any(w in t for w in _CLOSING_WORDS):
         return None
     if any(w in t for w in _CANCEL_WORDS):
-        kind = "cancel"
-    elif any(w in t for w in _LOOKUP_WORDS):
-        kind = "lookup"
-    elif any(w in t for w in _PRICE_WORDS):
-        kind = "price"
-    else:
-        kind = "default"
-    return _pick(FILLERS[kind], spoken_before)
+        return _pick(FILLERS["cancel"], spoken_before)
+    if any(w in t for w in _LOOKUP_WORDS):
+        return _pick(FILLERS["lookup"], spoken_before)
+    return None
 
 
 def _head(phrase: str) -> str:
@@ -274,10 +320,12 @@ FLUSH = " <flush /> "
 #: What the caller hears the moment the model reaches for a tool, so a diary
 #: look-up is a sentence and not a silence. Only when the model has not
 #: already said something itself in this turn.
+#: They name the appointment, never "o"/"îl": "O clipă, o trec în agendă"
+#: right after "Alexandru Ciobanu." sounded like the wrong pronoun for him.
 BRIDGE = {
     "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. "),
-    "book_appointment": ("Un moment, notez programarea. ", "O clipă, o trec în agendă. ", "Imediat, o notez. "),
-    "cancel_appointment": ("Un moment, anulez programarea. ", "Imediat, o anulez. "),
+    "book_appointment": ("Un moment, notez programarea. ", "O clipă, trec programarea în agendă. ", "Imediat, notez programarea. "),
+    "cancel_appointment": ("Un moment, anulez programarea. ", "Imediat, anulez programarea. "),
     "search_knowledge": ("O clipă, verific. ", "Imediat, verific. "),
 }
 
@@ -367,9 +415,14 @@ async def chat_completions(request: Request, business_id: str, token: str):
             spoken = True
             _remember(ctx.conversation_key, filler)
             yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
-        # The model's first words are held until there are enough of them to
-        # tell a greeting echo from an answer; then sent, stripped if needed.
-        held: str | None = ""
+        if looks_unfinished(text):
+            await asyncio.sleep(UNFINISHED_GRACE)
+        # The model's text is held back a little before the voice gets it:
+        # the first words until a greeting echo can be told from an answer,
+        # and any tail that may still be growing into a time ("la ora 0",
+        # "9", ":30" arrive as three deltas).
+        held = ""
+        opening = True
 
         # The orchestrator is drained by a task into a queue, so waiting for
         # the next event with a timeout cannot cancel the generator itself —
@@ -399,16 +452,15 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     break
                 if event["type"] == "text":
                     spoken = True
-                    if held is not None:
-                        held += event["delta"]
+                    held += event["delta"]
+                    if opening:
                         if len(held) < _GREETING_HOLD:
                             continue
-                        delta, held = strip_greeting_echo(held), None
-                        if not delta:
-                            continue
-                        yield _chunk(chunk_id, model_name, {"content": delta})
-                        continue
-                    yield _chunk(chunk_id, model_name, {"content": event["delta"]})
+                        held, opening = strip_greeting_echo(held), False
+                    tail = _NUMBER_TAIL.search(held)
+                    ready, held = (held[: tail.start()], held[tail.start():]) if tail else (held, "")
+                    if ready:
+                        yield _chunk(chunk_id, model_name, {"content": speak_numbers(ready)})
                 elif event["type"] == "tool" and not spoken:
                     # No filler went out (a short ack, say) and the model went
                     # to the diary anyway: say so rather than go quiet.
@@ -422,7 +474,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
             if not task.done():
                 task.cancel()
         if held:
-            yield _chunk(chunk_id, model_name, {"content": strip_greeting_echo(held)})
+            yield _chunk(chunk_id, model_name, {"content": speak_numbers(strip_greeting_echo(held) if opening else held)})
         yield _chunk(chunk_id, model_name, {}, "stop")
         yield "data: [DONE]\n\n"
 

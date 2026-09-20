@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.core.orchestrator import Orchestrator
-from app.channels.voice.llm import UNFINISHED_TAIL_REGEX, llm_url
+from app.channels.voice.llm import llm_url
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext
 from app.repos import KnowledgeBaseRepo
@@ -148,30 +148,39 @@ async def build_assistant(business_id: str) -> dict:
         # How long a pause ends the caller's turn. Soniox already decides the
         # end semantically; this is the margin on top. Twice on one call the
         # receptionist started at a breath and talked over the caller.
-        "startSpeakingPlan": {
-            "waitSeconds": 0.5,
-            # A turn that ends on a word no sentence ends on — "pe la.", "cu",
-            # "și" — waits for the rest. These rules outrank the transcriber's
-            # own endpointing. See UNFINISHED_TAIL_REGEX for the call that
-            # taught it.
-            "customEndpointingRules": [
-                {
-                    "type": "customer",
-                    "regex": UNFINISHED_TAIL_REGEX,
-                    "regexOptions": [{"type": "ignore-case", "enabled": True}],
-                    # 2.0 on the first call with the rule, and transcriber
-                    # latency doubled on every turn, matching or not — the
-                    # rule is evaluated on partial transcripts too, which end
-                    # on these words all the time. A breath is shorter.
-                    "timeoutSeconds": 1.2,
-                }
-            ],
-        },
+        # No customEndpointingRules: a regex on the live transcript for
+        # unfinished sentences ("pe la.") was evaluated on partial transcripts
+        # too and cost about a second on every turn of two real calls. The
+        # wait for the rest of a sentence lives in llm.py (UNFINISHED_GRACE),
+        # where it costs only the turns that read unfinished.
+        "startSpeakingPlan": {"waitSeconds": 0.5},
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).
         "stopSpeakingPlan": {"numWords": 1, "voiceSeconds": 0.3, "backoffSeconds": 1.0},
-        "silenceTimeoutSeconds": 20,
+        # A caller who goes quiet is asked once, then let go. 20s of silence
+        # went by on a real call with nothing said either way, and Alexandru
+        # wants the line closed on someone who stops talking for 5–10s rather
+        # than held open for three minutes. The clock starts when the
+        # receptionist finishes speaking and stops when the caller speaks.
+        "hooks": [
+            {
+                "on": "customer.speech.timeout",
+                "name": "still-there",
+                "options": {"timeoutSeconds": 8, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
+                "do": [{"type": "say", "exact": ["Mai sunteți pe fir?", "Alo, mă auziți?"]}],
+            },
+            {
+                "on": "customer.speech.timeout",
+                "name": "hang-up",
+                "options": {"timeoutSeconds": 16, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
+                "do": [
+                    {"type": "say", "exact": "Se pare că nu mai sunteți pe fir. Vă mulțumim pentru apel. La revedere!"},
+                    {"type": "tool", "tool": {"type": "endCall"}},
+                ],
+            },
+        ],
+        "silenceTimeoutSeconds": 25,
         "maxDurationSeconds": 600,
         # Only the explicit goodbye. "O zi bună vă dorim!" from the model,
         # right after a confirmation, hung up on a caller who still had a
