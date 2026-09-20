@@ -117,6 +117,8 @@ _UNFINISHED_TAIL = {
     "și", "si", "sau", "dar", "însă", "insa", "că", "ca", "să", "sa", "dacă", "daca", "pentru", "deoarece", "fiindcă", "iar",
     "la", "pe", "cu", "de", "din", "în", "in", "spre", "despre", "fără", "fara", "între", "intre", "după", "dupa", "înainte", "inainte", "până", "pana", "către", "catre", "prin",
     "un", "o", "niște", "niste", "vreo", "vreun", "cam", "mai", "foarte", "cel", "cea", "cei", "cele", "dr",
+    # "Cât costă acest. Punere de." — a demonstrative points at what comes next.
+    "acest", "această", "aceasta", "acel", "acea", "aceste", "acești", "acestei", "acestui", "următorul", "urmatorul", "următoarea", "urmatoarea",
 }
 
 #: One-word answers to a question of ours: the model replies in a breath.
@@ -215,6 +217,9 @@ def speak_numbers(text: str) -> str:
 #: ones: if the caller goes on, Vapi cancels this request and sends the
 #: whole sentence; if they really stopped, the answer is a moment late.
 UNFINISHED_GRACE = 0.9
+#: Longer when the turn ends in a hesitation: the caller is thinking, and
+#: an answer to "Aș vrea să spun..." is worse than a longer pause.
+HESITATION_GRACE = 2.5
 
 
 def is_farewell(text: str) -> bool:
@@ -233,11 +238,50 @@ def is_farewell(text: str) -> bool:
     return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ")) and "?" not in text
 
 
+#: A word that is only a sound: "ăăă", "aaaa", "hmmm", "ăh". The caller is
+#: thinking, not done.
+_HESITATION = re.compile(r"^(ă+h*|â+|î+|a+h*|e+|hm+|mh+|mm+|uh+m*|um+|ăm+)$")
+
+#: The caller asking for time. Answered with a short "Sigur, vă aștept." and
+#: then silence — no filler, no model, nothing that talks over their thinking.
+_THINKING = (
+    "să mă gândesc", "sa ma gandesc", "mă gândesc", "ma gandesc", "să mă uit", "sa ma uit",
+    "stați puțin", "stati putin", "stai puțin", "stai putin", "stați așa", "stati asa", "stai așa", "stai asa",
+    "lăsați-mă", "lasati-ma", "lăsați mă", "lasa-ma", "lasă-mă", "lasă mă",
+    "așteptați", "asteptati", "așteaptă", "asteapta", "o secundă", "o secunda", "o clipă", "o clipa", "un moment", "un pic",
+)
+THINKING_ACKS = ("Sigur, vă aștept. ", "Desigur, nicio grabă. ", "Sigur, spuneți când sunteți gata. ")
+
+
+def hesitates(text: str) -> bool:
+    """A turn that ends in a hesitation: "…", "ăăă", "aş vrea să spun...".
+
+    Soniox marks a trailing hesitation with "..." and the caller went on
+    twice on one call — while the receptionist was already talking.
+    """
+    stripped = text.rstrip()
+    if stripped.endswith(("...", "…")):
+        return True
+    words = re.sub(r"[^\w\s-]", " ", text.lower()).split()
+    return bool(words) and bool(_HESITATION.match(words[-1]))
+
+
+def wants_time(text: str) -> bool:
+    """The caller asked for a moment, and asked for nothing else."""
+    cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
+    t = " " + " ".join(cleaned.split()) + " "
+    if not any(k in t for k in _THINKING):
+        return False
+    return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS) and "?" not in text
+
+
 def looks_unfinished(text: str) -> bool:
     # A question is finished whatever word it ends on: "…pe care îl aveți?"
     # waited the grace period on a real call.
     if text.rstrip().endswith("?"):
         return False
+    if hesitates(text):
+        return True
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     words = cleaned.split()
     if not words:
@@ -263,7 +307,7 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
     # interruption. Three words is where a request begins to take shape.
     if all(w in _ACKS for w in words):
         return None
-    if any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS):
+    if any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS) or wants_time(text):
         return None
     if any(k in asked_before.lower() for k in _NAME_ASKED) and len(words) <= 4 and not any(w in t for w in _LOOKUP_WORDS + _PRICE_WORDS):
         return _pick(BRIDGE["book_appointment"], spoken_before)
@@ -429,6 +473,16 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(empty(), media_type="text/event-stream")
 
+    if wants_time(text):
+        ack = random.choice(THINKING_ACKS)
+
+        async def wait():
+            yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ack})
+            yield _chunk(chunk_id, model_name, {}, "stop")
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(wait(), media_type="text/event-stream")
+
     if is_farewell(text):
         goodbye = random.choice(GOODBYES)
 
@@ -453,7 +507,9 @@ async def chat_completions(request: Request, business_id: str, token: str):
             spoken = True
             _remember(ctx.conversation_key, filler)
             yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
-        if looks_unfinished(text):
+        if hesitates(text):
+            await asyncio.sleep(HESITATION_GRACE)
+        elif looks_unfinished(text):
             await asyncio.sleep(UNFINISHED_GRACE)
         # The model's text is held back a little before the voice gets it:
         # the first words until a greeting echo can be told from an answer,

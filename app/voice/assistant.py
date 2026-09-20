@@ -139,7 +139,10 @@ async def build_assistant(business_id: str) -> dict:
             # latency per turn on a real call; the breath case is now handled
             # on our side (UNFINISHED_GRACE in llm.py), so speed wins here.
             "endpointLatencyAdjustmentLevel": 2,
-            "endpointSensitivity": 0.3,
+            # Low: Alexandru stammered on purpose ("Ăă, da. Dar... Mai. Întâi,
+            # ă.") and the receptionist came in twice. Soniox documents low
+            # and negative values for callers who pause mid-sentence.
+            "endpointSensitivity": 0.0,
             "customVocabulary": _vocabulary(kb),
             # If Soniox fails, Azure ro-RO takes over rather than the call
             # going deaf (a full call with no transcript, 2026-09-20 22:31).
@@ -161,7 +164,7 @@ async def build_assistant(business_id: str) -> dict:
         # too and cost about a second on every turn of two real calls. The
         # wait for the rest of a sentence lives in llm.py (UNFINISHED_GRACE),
         # where it costs only the turns that read unfinished.
-        "startSpeakingPlan": {"waitSeconds": 0.4},
+        "startSpeakingPlan": {"waitSeconds": 0.5},
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).

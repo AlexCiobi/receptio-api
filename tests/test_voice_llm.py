@@ -440,3 +440,27 @@ def test_a_name_after_the_name_was_asked_gets_the_booking_bridge_at_once() -> No
     assert llm.filler_for("Teodor Alexandru.", [], asked) in llm.BRIDGE["book_appointment"]
     assert llm.filler_for("Teodor Alexandru.", [], "Vi se potrivește?") is None
     assert llm.filler_for("Cât costă?", [], asked) is None or llm.filler_for("Cât costă?", [], asked) in llm.FILLERS["price"]
+
+
+def test_a_hesitation_is_unfinished_and_gets_no_filler() -> None:
+    """Alexandru stammered on purpose and the receptionist came in twice:
+    "Aș vrea să spun..." and "Cât costă acest." both read as done."""
+    for text in ("Ăă, da. Dar... Mai. Întâi, ă. Aș vrea să spun...", "Cât costă acest.", "Vreau programare ăăă", "Păi, hmmm", "Deci aaaa"):
+        assert llm.hesitates(text) or llm.looks_unfinished(text), text
+        assert llm.filler_for(text, []) is None, text
+    assert llm.HESITATION_GRACE >= 2.0 > llm.UNFINISHED_GRACE
+
+
+def test_asking_for_a_moment_is_answered_with_patience_not_the_model(client: TestClient) -> None:
+    for text in ("Lăsați-mă puțin să mă gândesc.", "Stați puțin.", "O secundă, mă uit în calendar."):
+        assert llm.wants_time(text), text
+        assert llm.filler_for(text, []) is None, text
+    assert not llm.wants_time("Stați puțin, aveți liber marți?")
+    orch = client.app.state.orchestrator
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Lăsați-mă puțin să mă gândesc."}], "call": {"id": "call-think"}},
+    )
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    assert said in llm.THINKING_ACKS
+    assert not orch.seen, "the model is not called"
