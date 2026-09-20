@@ -390,6 +390,29 @@ class ContactRepo:
         )
         return contact_id
 
+    async def lookup(self, ctx: ChannelContext) -> str | None:
+        """Who is calling, by the number the channel gives us.
+
+        Alexandru's number had been in `contacts` since the first real call,
+        and the receptionist asked his name on every call after — then had
+        the transcriber garble it. The exact number as the channel formats it
+        wins; a row typed without the "+" still counts.
+        """
+        number = _as_phone(ctx.contact_phone)
+        if not number:
+            return None
+        return await db.fetchval(
+            """
+            select name from contacts
+            where business_id = $1 and name is not null
+              and regexp_replace(phone, '\D', '', 'g') = regexp_replace($2, '\D', '', 'g')
+            order by (phone = $2) desc, created_at desc
+            limit 1
+            """,
+            ctx.business_id,
+            number,
+        )
+
 
 _UUID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I

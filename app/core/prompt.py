@@ -28,6 +28,10 @@ _CHANNEL_STYLE: dict[Channel, str] = {
     Channel.VOICE: (
         "Vorbești la telefon. Răspunsuri foarte scurte, o singură idee pe replică, "
         "maximum două propoziții. Fără emoji, fără liste, fără formatare. "
+        "Vorbește natural și fluent, ca o recepționeră cu experiență: propoziții "
+        "simple, corecte gramatical (spui „v-aș putea programa”, nu „am putea vă "
+        "programa”), care curg una din alta; confirmă scurt ce a spus clientul "
+        "înainte să continui („Sigur.”, „Înțeleg.”, „Desigur.”). "
         # "la ora 09:00" was read too fast to catch; the voice endpoint also
         # rewrites clock times into words, this keeps the model from padding.
         "Orele le spui ca în vorbire: „ora nouă”, „nouă și jumătate”, "
@@ -151,7 +155,7 @@ def build_business_context(kb: KnowledgeBase) -> str:
     return "\n\n".join(section for section in sections if section)
 
 
-def build_system_prompt(kb: KnowledgeBase, channel: Channel) -> list[dict]:
+def build_system_prompt(kb: KnowledgeBase, channel: Channel, caller_name: str | None = None) -> list[dict]:
     """Build the system blocks for one business on one channel.
 
     Returns Anthropic system content blocks. Block 0 is cached; block 1 is not.
@@ -247,6 +251,15 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
         f"Data și ora curentă: {now.strftime('%Y-%m-%d %H:%M')} "
         f"({now.strftime('%A')}, fus orar {kb.timezone})."
     )
+    if caller_name:
+        # After the cache breakpoint on purpose: a name in the cached prefix
+        # would both break the cache per caller and leak between callers.
+        volatile += (
+            f"\nClientul cu care vorbești este client existent: {caller_name} "
+            f"(recunoscut după numărul de telefon). Nu-i cere numele; când faci "
+            f"programarea, confirmă-l scurt („Programarea o fac pe numele "
+            f"{caller_name}, corect?”) și folosește-l în `customer_name`."
+        )
 
     return [
         {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},

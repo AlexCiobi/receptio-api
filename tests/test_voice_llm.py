@@ -253,6 +253,10 @@ def test_fillers_are_whole_phrases_with_a_pause() -> None:
     for pool in list(llm.FILLERS.values()) + list(llm.BRIDGE.values()):
         for p in pool:
             assert len(p.split()) >= 2 and "," in p, p
+            # "Imediat, verific." was read with no pause at the comma; the
+            # break tag is the one ElevenLabs honours, and the one angle-bracket
+            # tag Vapi's formatter lets through.
+            assert '<break time="' in p and p.index(",") < p.index("<break"), p
 
 
 def test_the_greeting_vapi_spoke_opens_our_record_once(client: TestClient) -> None:
@@ -316,7 +320,8 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     assert a["endCallPhrases"] == ["la revedere"]
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
-    assert a["voice"]["stability"] >= 0.65, "the first and second reply sounded like two voices"
+    assert 0.55 <= a["voice"]["stability"] <= 0.65, "0.5 sounded like two voices, 0.7 sounded flat"
+    assert 0.85 <= a["voice"]["speed"] <= 0.95, "\"vorbește prea repede\""
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 
