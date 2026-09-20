@@ -132,16 +132,20 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "tool-calls" not in a["serverMessages"]
 
 
-def test_only_turns_that_need_the_diary_get_a_filler() -> None:
-    """With the prompt cache warm the model answers a plain question in
-    ~250ms; a filler there is spoken right before the answer and sounds like
-    padding — "nu înainte sau aproape înainte să spună el ce are de zis". Only
-    a turn that will go to the diary (3–6s) earns one."""
+def test_every_substantive_turn_gets_an_immediate_specific_filler() -> None:
+    """The model's first word takes 1.3–2.5s on every turn (Vapi's
+    modelLatency once the filler no longer masks it); the filler is what the
+    caller hears in the meantime. Restricting it to diary turns left three
+    seconds of silence on plain ones, on a real call."""
     assert llm.filler_for("Vreau o programare mâine dimineață", []) in llm.FILLERS["lookup"]
     assert llm.filler_for("Aș vrea să anulez programarea de joi", []) in llm.FILLERS["cancel"]
-    assert llm.filler_for("Cât costă un detartraj acolo?", []) is None
-    assert llm.filler_for("Aveți parcare la clinică acolo?", []) is None
-    assert llm.filler_for("Puteți repeta, vă rog, ora? Mai clar.", []) is None
+    assert llm.filler_for("Cât costă un detartraj acolo?", []) in llm.FILLERS["price"]
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
+
+
+def test_a_question_is_never_unfinished() -> None:
+    assert not llm.looks_unfinished("Pot veni să mi-o rezolve un doctor, cel mai bun pe care îl aveți?")
+    assert llm.looks_unfinished("Aș vrea marți sau miercuri, pe la.")
 
 
 def test_no_filler_ever_starts_with_yes() -> None:
@@ -316,7 +320,8 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     assert a["endCallPhrases"] == ["la revedere"]
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
-    assert a["voice"]["stability"] >= 0.65, "the first and second reply sounded like two voices"
+    assert a["voice"]["stability"] == 0.5, "the setting of the call he liked best"
+    assert "speed" not in a["voice"], "0.9 sounded drawn out"
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 

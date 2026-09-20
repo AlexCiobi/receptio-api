@@ -87,7 +87,10 @@ async def build_assistant(business_id: str) -> dict:
             # 0.5 let the greeting and the first answer sound like two
             # different people, Alexandru said. Higher is steadier between
             # generations at some cost in expressiveness.
-            "stability": 0.7,
+            # 0.5 is the setting of the call Alexandru liked best; 0.7 made
+            # sentence endings sound odd to him ("ceva la final de
+            # propoziție") and the accent different.
+            "stability": 0.5,
             "similarityBoost": 0.75,
             # Vapi cuts the model's text into pieces for the voice, and by
             # default it cuts at commas too — "Am notat," and "un moment." were
@@ -131,10 +134,12 @@ async def build_assistant(business_id: str) -> dict:
             "model": "stt-rt-v5",
             "languages": ["ro"],
             "languageHintsStrict": True,
-            # One notch below Vapi's low-latency profile: it ended turns at a
-            # breath ("Ăă, da. De.") and the receptionist talked over the rest.
-            "endpointLatencyAdjustmentLevel": 1,
-            "endpointSensitivity": 0.1,
+            # Vapi's low-latency profile. One notch below it, to stop turns
+            # ending at a breath ("Ăă, da. De."), cost 1–2.8s of transcriber
+            # latency per turn on a real call; the breath case is now handled
+            # on our side (UNFINISHED_GRACE in llm.py), so speed wins here.
+            "endpointLatencyAdjustmentLevel": 2,
+            "endpointSensitivity": 0.3,
             "customVocabulary": _vocabulary(kb),
             # If Soniox fails, Azure ro-RO takes over rather than the call
             # going deaf (a full call with no transcript, 2026-09-20 22:31).
@@ -156,7 +161,7 @@ async def build_assistant(business_id: str) -> dict:
         # too and cost about a second on every turn of two real calls. The
         # wait for the rest of a sentence lives in llm.py (UNFINISHED_GRACE),
         # where it costs only the turns that read unfinished.
-        "startSpeakingPlan": {"waitSeconds": 0.5},
+        "startSpeakingPlan": {"waitSeconds": 0.4},
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).

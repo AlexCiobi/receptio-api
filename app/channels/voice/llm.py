@@ -68,17 +68,22 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: as rushed and run together. Two words and a comma give the voice a phrase
 #: to shape and a pause to take.
 #:
-#: Only for a turn that will go to the diary. With the prompt cache warm the
-#: model answers a plain question in 220–600ms, and a filler there came out
-#: glued to the answer — "Un moment, vă rog. Da. Mâine, luni…" — which the
-#: caller heard as padding. A look-up or a cancellation takes 3–6s (two model
-#: rounds and the database); that is the silence worth filling.
+#: On every substantive turn, not only the diary-bound ones. For a few hours
+#: they were restricted to look-ups, on a misreading of Vapi's numbers: the
+#: 220–600ms "modelLatency" on plain turns was the filler itself, the first
+#: chunk we send. The model's own first word takes 1.3–2.5s on every turn,
+#: and without a filler that was three seconds of silence, on a real call.
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
         "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
         "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
     ),
     "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, caut programarea. "),
+    "price": ("Vă spun imediat, o clipă. ", "O clipă, vă rog. ", "Un moment, verific. ", "Imediat, vă spun. "),
+    "default": (
+        "Un moment, vă rog. ", "O clipă, vă rog. ", "Imediat, vă rog. ",
+        "Vă rog să-mi acordați un moment, revin imediat. ", "O secundă, vă rog. ",
+    ),
 }
 
 _LOOKUP_WORDS = (
@@ -223,6 +228,10 @@ def is_farewell(text: str) -> bool:
 
 
 def looks_unfinished(text: str) -> bool:
+    # A question is finished whatever word it ends on: "…pe care îl aveți?"
+    # waited the grace period on a real call.
+    if text.rstrip().endswith("?"):
+        return False
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     words = cleaned.split()
     if not words:
@@ -247,10 +256,14 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
     if any(w in t for w in _CLOSING_WORDS):
         return None
     if any(w in t for w in _CANCEL_WORDS):
-        return _pick(FILLERS["cancel"], spoken_before)
-    if any(w in t for w in _LOOKUP_WORDS):
-        return _pick(FILLERS["lookup"], spoken_before)
-    return None
+        kind = "cancel"
+    elif any(w in t for w in _LOOKUP_WORDS):
+        kind = "lookup"
+    elif any(w in t for w in _PRICE_WORDS):
+        kind = "price"
+    else:
+        kind = "default"
+    return _pick(FILLERS[kind], spoken_before)
 
 
 def _head(phrase: str) -> str:
