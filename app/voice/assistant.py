@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.core.orchestrator import Orchestrator
-from app.channels.voice.llm import llm_url
+from app.channels.voice.llm import UNFINISHED_TAIL_REGEX, llm_url
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext
 from app.repos import KnowledgeBaseRepo
@@ -98,6 +98,16 @@ async def build_assistant(business_id: str) -> dict:
                 # ellipsis in it made the whole assistant invalid, and Vapi
                 # answered the call with its English error voice.
                 "punctuationBoundaries": [".", "!", "?"],
+                # Vapi's formatters are written for English: colons become
+                # periods, "14:00" becomes "14", dates are rewritten. On a real
+                # call the model's "la 12:30" reached the caller as "la 2:30",
+                # twice. ElevenLabs reads Romanian numbers and times itself
+                # (that is what latency level 3 keeps on); only the markup
+                # strippers stay. Off entirely would drop those too.
+                "formatPlan": {
+                    "enabled": True,
+                    "formattersEnabled": ["markdown", "newline", "stripAsterisk"],
+                },
             },
         },
         # Azure over Deepgram for Romanian: the first real calls through
@@ -119,11 +129,33 @@ async def build_assistant(business_id: str) -> dict:
             "endpointLatencyAdjustmentLevel": 1,
             "endpointSensitivity": 0.1,
             "customVocabulary": _vocabulary(kb),
+            # What kind of call this is, for the words the vocabulary cannot
+            # list: callers' names. "Alexandru Ciobanu" came through as
+            # "G Odor Ciobanu cug" and the receptionist asked for it letter by
+            # letter.
+            "contextGeneral": [
+                {"key": "domain", "value": "recepție telefonică, programări"},
+                {"key": "topic", "value": f"apel la {kb.name}: programări, servicii, nume și prenume de persoane din România"},
+            ],
         },
         # How long a pause ends the caller's turn. Soniox already decides the
         # end semantically; this is the margin on top. Twice on one call the
         # receptionist started at a breath and talked over the caller.
-        "startSpeakingPlan": {"waitSeconds": 0.5},
+        "startSpeakingPlan": {
+            "waitSeconds": 0.5,
+            # A turn that ends on a word no sentence ends on — "pe la.", "cu",
+            # "și" — waits for the rest. These rules outrank the transcriber's
+            # own endpointing. See UNFINISHED_TAIL_REGEX for the call that
+            # taught it.
+            "customEndpointingRules": [
+                {
+                    "type": "customer",
+                    "regex": UNFINISHED_TAIL_REGEX,
+                    "regexOptions": [{"type": "ignore-case", "enabled": True}],
+                    "timeoutSeconds": 2.0,
+                }
+            ],
+        },
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).

@@ -119,3 +119,13 @@ def test_channels_that_greet_first_tell_the_model_not_to_greet_again() -> None:
     whatsapp = "\n".join(b["text"] for b in build_system_prompt(kb, Channel.WHATSAPP))
     assert "La primul mesaj salută" in whatsapp
     assert "ați sunat" in whatsapp and "Nu spune" in whatsapp, "the phone opener must not be reused in writing"
+
+
+def test_voice_model_leaves_the_filler_to_the_receptionist_and_asks_a_name_once():
+    """The voice endpoint already says "un moment" the instant the caller stops;
+    the model opening with "Vă spun imediat" on top made two fillers in a row.
+    And a garbled name got "litera cu literă" — once is enough to ask again."""
+    voice = build_system_prompt(make_kb(), Channel.VOICE)[0]["text"].lower()
+    assert "nu începe" in voice and "un moment" in voice
+    assert "numele" in voice and "o singură dată" in voice
+    assert "literă cu literă" in voice or "litera cu litera" in voice

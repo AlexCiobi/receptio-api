@@ -182,3 +182,70 @@ def test_farewell_turn_streams_a_canned_goodbye(client: TestClient) -> None:
     assert said in llm.GOODBYES
     assert "la revedere" in said.lower(), "must contain Vapi's end-call phrase"
     assert [row[0] for row in _Store.rows] == ["user", "assistant"]
+
+
+def _assistant_for_test(monkeypatch) -> dict:
+    import asyncio
+
+    from app.models.kb import KnowledgeBase
+    from app.voice import assistant as mod
+
+    class _KB:
+        async def get(self, business_id):
+            return KnowledgeBase(business_id=business_id, name="Clinica Test", greeting="Bună ziua.")
+
+    monkeypatch.setattr(settings, "vapi_secret", "test-secret")
+    monkeypatch.setattr(settings, "public_url", "https://api.example")
+    monkeypatch.setattr(mod, "KnowledgeBaseRepo", _KB)
+    return asyncio.run(mod.build_assistant("b1"))
+
+
+def test_an_unfinished_sentence_makes_vapi_wait_for_the_rest(monkeypatch) -> None:
+    """A real call: "marți sau miercuri, pe la." — Soniox closed the turn in the
+    pause before "prânz", and the receptionist asked morning or afternoon. The
+    rule with the highest precedence in Vapi's endpointing is a regex on the
+    caller's transcript; a turn that ends on a word no sentence ends on waits."""
+    import re
+
+    a = _assistant_for_test(monkeypatch)
+    rules = a["startSpeakingPlan"]["customEndpointingRules"]
+    customer = [r for r in rules if r["type"] == "customer"]
+    assert customer, "no customer rule"
+    unfinished = next(r for r in customer if r["timeoutSeconds"] >= 1.5)
+    pattern = re.compile(unfinished["regex"], re.IGNORECASE)
+    for cut in ("marți sau miercuri, pe la.", "Ăă, da. De.", "La 10:30, cu", "Aș vrea o programare pentru", "vreau"):
+        assert pattern.search(cut), cut
+    for whole in ("Vreau la prânz.", "Ciobanu Alexandru.", "Da.", "Cât costă un detartraj?", "Marți la 12:30 e ok."):
+        assert not pattern.search(whole), whole
+    assert unfinished["timeoutSeconds"] <= 3
+
+
+def test_vapi_does_not_reformat_romanian_text_for_the_voice(monkeypatch) -> None:
+    """Vapi's formatters are English ones — colons become periods, "14:00"
+    becomes "14", dates are rewritten — and on a real call the model's
+    "la 12:30" reached the caller as "la 2:30", twice. ElevenLabs reads the
+    text itself; only the markup strippers stay on."""
+    a = _assistant_for_test(monkeypatch)
+    plan = a["voice"]["chunkPlan"]["formatPlan"]
+    assert plan["enabled"] is True, "formatting off entirely also drops the markup strippers"
+    for f in ("colon", "time", "date", "number", "acronym", "dollarAmount"):
+        assert f not in plan["formattersEnabled"], f
+
+
+def test_no_opening_word_repeats_back_to_back() -> None:
+    """Six fillers on one call, four of them "Un moment" — Alexandru heard the
+    repetition, not the wording. Two phrases that start the same way are the
+    same phrase to a listener."""
+    spoken: list[str] = []
+    for text in ("Aveți liber vineri?", "Cât costă un detartraj acolo?", "Aveți parcare la clinică acolo?") * 6:
+        phrase = llm.filler_for(text, spoken)
+        assert phrase is not None
+        head = phrase.split()[0].lower().strip(",.")
+        assert head not in [s.split()[0].lower().strip(",.") for s in spoken[-2:]], (phrase, spoken[-2:])
+        spoken.append(phrase)
+
+
+def test_fillers_are_varied_across_the_pool() -> None:
+    openings = {p.split()[0].lower().strip(",.") for pool in llm.FILLERS.values() for p in pool}
+    assert len(openings) >= 4, openings
+    assert any("acorda" in p for pool in llm.FILLERS.values() for p in pool), "the phrase Alexandru asked for"

@@ -59,11 +59,20 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: — which is why nothing here counts turns.
 #: Neutral, always. Never "Da, …": the caller has just asked a question, and
 #: "Da, verific" is heard as an answer to it.
+#: Varied by the opening word, not only by the whole phrase: on a real call
+#: four of six fillers began "Un moment" and that is what the caller heard,
+#: whatever followed. Each pool opens at least three different ways.
 FILLERS: dict[str, tuple[str, ...]] = {
-    "lookup": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ", "Un moment. "),
-    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. "),
-    "price": ("Vă spun imediat. ", "O clipă. ", "Un moment. "),
-    "default": ("Un moment. ", "O clipă. ", "Imediat. ", "Un moment, vă rog. "),
+    "lookup": (
+        "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
+        "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
+    ),
+    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, o caut. "),
+    "price": ("Vă spun imediat. ", "O clipă. ", "Un moment. ", "Imediat. "),
+    "default": (
+        "Un moment. ", "O clipă. ", "Imediat. ", "Un moment, vă rog. ",
+        "Vă rog să-mi acordați un moment. ", "O secundă. ",
+    ),
 }
 
 _LOOKUP_WORDS = (
@@ -96,6 +105,20 @@ _UNFINISHED_TAIL = {
     "vreau", "doresc", "aș", "as", "pot", "trebuie", "prefer", "este", "e", "sunt", "am", "avem", "aveți", "aveti", "îmi", "imi", "mi",
     "ora", "ziua", "data", "numele", "doamna", "domnul", "doctor", "doctorul", "dr",
 }
+
+#: The same list, as the regex Vapi evaluates on the caller's live transcript
+#: (`startSpeakingPlan.customEndpointingRules`, JavaScript `RegExp.test`). On a
+#: real call the transcriber closed the turn at "marți sau miercuri, pe la." —
+#: in the breath before "prânz" — and the receptionist asked morning or
+#: afternoon. Suppressing our filler could not help; the turn was already
+#: over. A rule here has the highest precedence in Vapi's endpointing, so a
+#: turn that ends on one of these words waits for the rest. Trailing
+#: punctuation is allowed because the transcript arrives as "pe la.".
+UNFINISHED_TAIL_REGEX = (
+    "(^|[\\s,.;:!?\"'])("
+    + "|".join(sorted(_UNFINISHED_TAIL, key=len, reverse=True))
+    + ")[\\s.,;:!?]*$"
+)
 
 #: One-word answers to a question of ours: the model replies in a breath.
 _ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo", "niciuna", "niciunul", "nimic"}
@@ -163,8 +186,18 @@ def filler_for(text: str, spoken_before: list[str]) -> str | None:
         kind = "price"
     else:
         kind = "default"
-    options = [f for f in FILLERS[kind] if f not in spoken_before[-2:]] or list(FILLERS[kind])
-    return random.choice(options)
+    return _pick(FILLERS[kind], spoken_before)
+
+
+def _head(phrase: str) -> str:
+    return phrase.split()[0].lower().strip(",.")
+
+
+def _pick(options: tuple[str, ...], spoken_before: list[str]) -> str:
+    """A phrase that does not open the way the last two did."""
+    recent = {_head(p) for p in spoken_before[-2:]}
+    fresh = [p for p in options if _head(p) not in recent] or [p for p in options if p not in spoken_before[-2:]] or list(options)
+    return random.choice(fresh)
 
 
 #: Per-call memory of what was said, so no phrase repeats back to back. Calls
@@ -190,10 +223,10 @@ FLUSH = " <flush /> "
 #: look-up is a sentence and not a silence. Only when the model has not
 #: already said something itself in this turn.
 BRIDGE = {
-    "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. "),
-    "book_appointment": ("Un moment, notez programarea. ", "O clipă, o trec în agendă. "),
-    "cancel_appointment": ("Un moment, anulez programarea. ",),
-    "search_knowledge": ("O clipă, verific. ",),
+    "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. "),
+    "book_appointment": ("Un moment, notez programarea. ", "O clipă, o trec în agendă. ", "Imediat, o notez. "),
+    "cancel_appointment": ("Un moment, anulez programarea. ", "Imediat, o anulez. "),
+    "search_knowledge": ("O clipă, verific. ", "Imediat, verific. "),
 }
 
 
@@ -317,7 +350,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     bridge = BRIDGE.get(event["name"])
                     if bridge:
                         spoken = True
-                        phrase = random.choice(bridge)
+                        phrase = _pick(bridge, _spoken.get(ctx.conversation_key, []))
                         _remember(ctx.conversation_key, phrase)
                         yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
         finally:

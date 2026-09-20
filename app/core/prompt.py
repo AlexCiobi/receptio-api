@@ -28,7 +28,19 @@ _CHANNEL_STYLE: dict[Channel, str] = {
     Channel.VOICE: (
         "Vorbești la telefon. Răspunsuri foarte scurte, o singură idee pe replică, "
         "maximum două propoziții. Fără emoji, fără liste, fără formatare. "
-        "Rostește numerele pe cifre, rar."
+        "Rostește numerele pe cifre, rar. "
+        # The voice endpoint says "un moment" the instant the caller stops
+        # talking; on a real call the model then opened with "Vă spun imediat"
+        # and the caller heard two fillers in a row. And "Bună ziua" answered
+        # with "Bună ziua" is a third turn of nothing.
+        "Nu începe replica cu „un moment”, „imediat”, „vă spun imediat” sau altă "
+        "formulă de așteptare — recepționera a spus-o deja; intră direct în răspuns. "
+        "Nu răspunde la salutul clientului cu alt salut. "
+        # A garbled transcription of a name got "spuneți-l literă cu literă",
+        # which nobody does on the phone.
+        "Dacă numele clientului sună neclar, cere-l din nou o singură dată, simplu "
+        "(„Îmi puteți repeta numele, vă rog?”); nu cere niciodată literă cu literă, "
+        "iar a doua oară acceptă ce ai auzit."
     ),
     Channel.WHATSAPP: (
         "Scrii pe WhatsApp. Maximum 3-4 propoziții. Cel mult un emoji, doar când "
