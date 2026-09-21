@@ -63,10 +63,14 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: four of six fillers began "Un moment" and that is what the caller heard,
 #: whatever followed. Each pool opens at least three different ways.
 #:
-#: Whole phrases, each with a comma. "Imediat." alone was 0.1s of audio on a
+#: Whole phrases, each with a pause. "Imediat." alone was 0.1s of audio on a
 #: real call — a one-word chunk is read fast and flat, and Alexandru heard it
-#: as rushed and run together. Two words and a comma give the voice a phrase
-#: to shape and a pause to take.
+#: as rushed and run together. A comma was the first try: "Vă spun imediat, o
+#: clipă" still came out in one breath (21 Sept). `<break>` is read aloud by
+#: the voice through Vapi (9010c5a, reverted). The ellipsis is what
+#: ElevenLabs documents as a hesitation — the tone held, then the rest — and
+#: the single character is not one of Vapi's chunk boundaries, so the phrase
+#: still reaches the voice whole (three ASCII dots would be cut at the first).
 #:
 #: On every substantive turn, not only the diary-bound ones. For a few hours
 #: they were restricted to look-ups, on a misreading of Vapi's numbers: the
@@ -75,14 +79,14 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: and without a filler that was three seconds of silence, on a real call.
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
-        "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
-        "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
+        "Un moment… verific agenda. ", "O clipă… mă uit în agendă. ", "Imediat… verific. ",
+        "Vă rog să-mi acordați un moment… verific. ", "O secundă… mă uit. ",
     ),
-    "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, caut programarea. "),
-    "price": ("Vă spun imediat, o clipă. ", "O clipă, vă rog. ", "Un moment, verific. ", "Imediat, vă spun. "),
+    "cancel": ("Un moment… caut programarea. ", "O clipă… verific. ", "Imediat… caut programarea. "),
+    "price": ("Vă spun imediat… o clipă. ", "O clipă… vă rog. ", "Un moment… verific. ", "Imediat… vă spun. "),
     "default": (
-        "Un moment, vă rog. ", "O clipă, vă rog. ", "Imediat, vă rog. ",
-        "Vă rog să-mi acordați un moment, revin imediat. ", "O secundă, vă rog. ",
+        "Un moment… vă rog. ", "O clipă… vă rog. ", "Imediat… vă rog. ",
+        "Vă rog să-mi acordați un moment… revin imediat. ", "O secundă… vă rog. ",
     ),
 }
 
@@ -334,7 +338,7 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
 
 
 def _head(phrase: str) -> str:
-    return phrase.split()[0].lower().strip(",.")
+    return phrase.split()[0].lower().strip(",.…")
 
 
 def _pick(options: tuple[str, ...], spoken_before: list[str]) -> str:
@@ -403,10 +407,10 @@ FLUSH = " <flush /> "
 #: They name the appointment, never "o"/"îl": "O clipă, o trec în agendă"
 #: right after "Alexandru Ciobanu." sounded like the wrong pronoun for him.
 BRIDGE = {
-    "find_available_slots": ("Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. "),
-    "book_appointment": ("Un moment, notez programarea. ", "O clipă, trec programarea în agendă. ", "Imediat, notez programarea. "),
-    "cancel_appointment": ("Un moment, anulez programarea. ", "Imediat, anulez programarea. "),
-    "search_knowledge": ("O clipă, verific. ", "Imediat, verific. "),
+    "find_available_slots": ("Un moment… verific agenda. ", "O clipă… mă uit în agendă. ", "Imediat… verific. "),
+    "book_appointment": ("Un moment… notez programarea. ", "O clipă… trec programarea în agendă. ", "Imediat… notez programarea. "),
+    "cancel_appointment": ("Un moment… anulez programarea. ", "Imediat… anulez programarea. "),
+    "search_knowledge": ("O clipă… verific. ", "Imediat… verific. "),
 }
 
 

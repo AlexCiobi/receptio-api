@@ -245,18 +245,19 @@ def test_no_opening_word_repeats_back_to_back() -> None:
 
 
 def test_fillers_are_varied_across_the_pool() -> None:
-    openings = {p.split()[0].lower().strip(",.") for pool in llm.FILLERS.values() for p in pool}
+    openings = {p.split()[0].lower().strip(",.…") for pool in llm.FILLERS.values() for p in pool}
     assert len(openings) >= 4, openings
     assert any("acorda" in p for pool in llm.FILLERS.values() for p in pool), "the phrase Alexandru asked for"
 
 
 def test_fillers_are_whole_phrases_with_a_pause() -> None:
     """"Imediat." was 0.1s of rushed audio on a real call: a one-word chunk is
-    read fast and flat. Every filler is at least two words with a comma, so
-    the voice has a phrase to shape."""
+    read fast and flat. Every filler is at least two words with a pause the
+    voice honours — the ellipsis, not a comma (read in one breath) and not
+    `<break>` (read aloud)."""
     for pool in list(llm.FILLERS.values()) + list(llm.BRIDGE.values()):
         for p in pool:
-            assert len(p.split()) >= 2 and "," in p, p
+            assert len(p.split()) >= 2 and "… " in p and "," not in p, p
 
 
 def test_the_greeting_vapi_spoke_opens_our_record_once(client: TestClient) -> None:
