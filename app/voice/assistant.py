@@ -52,7 +52,7 @@ def _vocabulary(kb) -> list[str]:
 #: told they talk to a machine and that the call may be recorded — Vapi
 #: records by default, and the recordings are what real calls are diagnosed
 #: from. Platform-level, not the business's to edit.
-ANNOUNCEMENT = "Acest apel este preluat de un asistent virtual și poate fi înregistrat."
+ANNOUNCEMENT = "Acest apel este preluat de un asistent virtual și poate fi înregistrat. Mulțumim frumos."
 
 
 async def build_assistant(business_id: str) -> dict:

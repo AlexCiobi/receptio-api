@@ -530,3 +530,49 @@ def test_the_caller_is_told_it_is_a_machine_before_the_greeting(monkeypatch) -> 
     assert a["firstMessage"].startswith(mod.ANNOUNCEMENT)
     assert a["firstMessage"].endswith("Bună ziua.")
     assert "asistent virtual" in mod.ANNOUNCEMENT and "înregistrat" in mod.ANNOUNCEMENT
+
+
+def test_a_caller_who_thinks_aloud_is_given_time_before_the_filler(client: TestClient, monkeypatch) -> None:
+    """Twice on one call (21 Sept, 09:03) the receptionist's filler came 1.1s
+    after a pause the caller meant as thinking — "…cât mai. Devreme." and,
+    two turns later, the complete "Cât mai devreme, săptămâna asta." — and
+    they went on over her. No text tells a finished sentence from a pause;
+    the turn that showed thinking does, and it marks the call: whoever
+    thinks aloud once gets the extra wait on every turn after."""
+    import time
+
+    thought = "Bună ziua. Am dinții foarte, foarte, foarte, foarte... da, foarte negri și aș vrea să vin să. Săptămâna asta, cât mai. Devreme."
+    assert llm.thinks_aloud(thought)
+    assert llm.thinks_aloud("Aș vrea o programare, ăă, pentru un detartraj săptămâna asta.")
+    assert llm.thinks_aloud("Vreau să vin cu. Copilul la o consultație mâine.")
+    assert not llm.thinks_aloud("Cât mai devreme, săptămâna asta.")
+    assert not llm.thinks_aloud("Aș dori un detartraj săptămâna asta, miercuri sau joi.")
+    assert not llm.thinks_aloud("Foarte bine, mulțumesc.")
+
+    assert llm.grace_for("Aș dori un detartraj săptămâna asta, miercuri sau joi.", "call-fluent") == 0
+    assert llm.grace_for(thought, "call-thinker") == llm.THINKING_GRACE
+    # the clean sentence two turns later, on the same call, still waits
+    assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-thinker") == llm.THINKING_GRACE
+    assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent") == 0
+    # a bare answer to our question is never made to wait
+    assert llm.grace_for("Da.", "call-thinker") == 0
+
+    monkeypatch.setattr(llm, "THINKING_GRACE", 0.3)
+    orch = client.app.state.orchestrator
+    t0 = time.monotonic()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": thought}], "call": {"id": "call-thinker-stream"}},
+    )
+    assert time.monotonic() - t0 >= 0.3
+    frames = _frames(r.text)
+    first = frames[1]["choices"][0]["delta"]["content"].replace(llm.FLUSH, "").strip()
+    assert first in {f.strip() for f in llm.FILLERS["lookup"]}, first
+    assert orch.seen, "the model runs during the wait, so the answer is not late by it"
+
+
+def test_the_announcement_thanks_the_caller(monkeypatch) -> None:
+    from app.voice import assistant as mod
+
+    assert mod.ANNOUNCEMENT.endswith("Mulțumim frumos.")
+    assert "poate fi înregistrat. Mulțumim frumos." in mod.ANNOUNCEMENT

@@ -314,6 +314,64 @@ def hesitates(text: str) -> bool:
     return bool(words) and bool(_HESITATION.match(words[-1]))
 
 
+#: A word said twice running: "foarte, foarte, foarte". The caller is
+#: composing the sentence as they speak.
+_REPEATED = re.compile(r"\b(\w{2,})\b[\s,]+\b\1\b", re.IGNORECASE)
+
+
+def thinks_aloud(text: str) -> bool:
+    """A turn with the marks of thinking in it, wherever they fall.
+
+    `hesitates` reads the end of a turn. This reads the whole of it: a "..."
+    in the middle, a sound-word, a word said twice running, a sentence the
+    transcriber closed on a word no Romanian sentence ends on ("să vin să.
+    Săptămâna asta, cât mai. Devreme."). Such a caller pauses to think, and
+    a filler spoken into one of those pauses talks over them — twice on a
+    real call, the second time on a sentence that read complete.
+    """
+    if "..." in text or "…" in text:
+        return True
+    lowered = text.lower()
+    if _REPEATED.search(lowered):
+        return True
+    words = re.sub(r"[^\w\s-]", " ", lowered).split()
+    if any(_HESITATION.match(w) for w in words):
+        return True
+    sentences = [p.strip() for p in re.split(r"[.!?;]", lowered) if p.strip()]
+    for sentence in sentences[:-1]:
+        last = sentence.split()[-1]
+        if last in _UNFINISHED_TAIL:
+            return True
+    return False
+
+
+#: Calls whose caller has thought aloud once. They pause to think on every
+#: turn after, including the ones that read complete.
+_thinkers: set[str] = set()
+
+#: How long the filler waits on such a turn. If the caller goes on, Vapi
+#: cancels the request and nothing was said; if they were done, the first
+#: sound comes at ~2.6s instead of ~1.1s. The model runs meanwhile, so the
+#: answer itself is not late by it. They went on at 1.2s and 2.2s.
+THINKING_GRACE = 1.5
+
+
+def grace_for(text: str, call_id: str) -> float:
+    """The extra wait before the filler on this turn, for this caller.
+
+    A bare answer to a question of ours is never made to wait — a "Da." is
+    not a pause for thought.
+    """
+    words = re.sub(r"[^\w\s-]", " ", text.lower()).split()
+    if thinks_aloud(text):
+        if len(_thinkers) > 2000:
+            _thinkers.clear()
+        _thinkers.add(call_id)
+    if call_id not in _thinkers or set(words) <= _YES | _NO | _ACK_GLUE:
+        return 0.0
+    return THINKING_GRACE
+
+
 def wants_time(text: str) -> bool:
     """The caller asked for a moment, and asked for nothing else."""
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
@@ -557,13 +615,11 @@ async def chat_completions(request: Request, business_id: str, token: str):
     filler = filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
+    grace = grace_for(text, ctx.conversation_key) if filler else 0.0
+
     async def stream():
         spoken = False
         yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ""})
-        if filler:
-            spoken = True
-            _remember(ctx.conversation_key, filler)
-            yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
         if hesitates(text):
             await asyncio.sleep(HESITATION_GRACE)
         elif looks_unfinished(text):
@@ -593,6 +649,14 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         task = asyncio.create_task(pump())
         try:
+            if filler:
+                # A caller who thinks aloud gets a moment first; the model
+                # is already running, so only her first sound moves.
+                if grace:
+                    await asyncio.sleep(grace)
+                spoken = True
+                _remember(ctx.conversation_key, filler)
+                yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
             while True:
                 event = await queue.get()
                 if event is DONE:
