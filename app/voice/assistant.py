@@ -48,6 +48,13 @@ def _vocabulary(kb) -> list[str]:
     return out[:50]
 
 
+#: Spoken before the business's own greeting, on every call: the caller is
+#: told they talk to a machine and that the call may be recorded — Vapi
+#: records by default, and the recordings are what real calls are diagnosed
+#: from. Platform-level, not the business's to edit.
+ANNOUNCEMENT = "Acest apel este preluat de un asistent virtual și poate fi înregistrat."
+
+
 async def build_assistant(business_id: str) -> dict:
     """The per-call assistant, assembled from this business's own data.
 
@@ -62,7 +69,10 @@ async def build_assistant(business_id: str) -> dict:
 
     return {
         "name": f"Receptio — {kb.name}",
-        "firstMessage": greeting,
+        # The legal line first, then the business's own greeting. Vapi hands
+        # the whole first message back as the opening assistant line, so the
+        # model sees it too and needs no rule about it.
+        "firstMessage": f"{ANNOUNCEMENT} {greeting}",
         # Let the caller speak first only if they want to; the greeting goes out
         # immediately, which is what a person expects when a phone is answered.
         "firstMessageMode": "assistant-speaks-first",

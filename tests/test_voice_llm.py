@@ -482,4 +482,51 @@ def test_a_goodbye_waits_a_moment_before_it_ends_the_call(client: TestClient, mo
     )
     assert time.monotonic() - t0 >= 0.3
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
-    assert said in llm.GOODBYES
+    assert said in llm.GOODBYES + llm.CLOSING_GOODBYES
+
+
+def test_an_answer_to_our_question_gets_a_short_acknowledgement() -> None:
+    """"Da." to "Vă convine?" waited 2.5–4.1s in silence on every real call
+    (21 Sept): no filler on an ack, and the model's first word at ~2.3s.
+    After a 3s wait the caller starts again, and the receptionist starts
+    at the same moment. An ack to a question of ours gets a word at once;
+    an ack said into nothing still gets none."""
+    asked = "Marți, ora nouă, cu doctorul Ionescu. Vă convine?"
+    assert llm.filler_for("Da.", [], asked) in llm.FILLERS["ack_yes"]
+    assert llm.filler_for("Da, e perfect.", [], asked) in llm.FILLERS["ack_yes"]
+    assert llm.filler_for("Nu.", [], asked) in llm.FILLERS["ack_no"]
+    assert llm.filler_for("Da.", [], "Am notat.") is None
+    assert llm.filler_for("Da.", [], "") is None
+    assert llm.filler_for("Alo?", [], asked) is None
+    for p in llm.FILLERS["ack_no"]:
+        assert "perfect" not in p.lower(), p  # never applaud a "no"
+
+
+def test_a_plain_no_to_anything_else_is_a_goodbye_without_the_model() -> None:
+    """"Nu." to "Mai aveți nevoie de altceva?" went through the model and the
+    caller waited 2.6–3.7s for the goodbye, on every call. With the question
+    known, it is the closing it is; without it, "Nu." is an answer."""
+    anything_else = "Programarea este confirmată. Mai aveți nevoie de altceva?"
+    assert llm.is_farewell("Nu.", anything_else)
+    assert llm.is_farewell("Nu, mulțumesc.", "Mai aveți alte întrebări?")
+    assert llm.is_farewell("Nu, nimic.", "Vă mai pot ajuta cu ceva?")
+    assert not llm.is_farewell("Nu.", "Vă convine?")
+    assert not llm.is_farewell("Nu.", "")
+    assert not llm.is_farewell("Nu, aș mai vrea să întreb de preț.", anything_else)
+    assert llm.closing_goodbye("Nu.") in llm.CLOSING_GOODBYES
+    assert llm.closing_goodbye("Nu, mulțumesc.") in llm.GOODBYES
+    for g in llm.CLOSING_GOODBYES:
+        assert "la revedere" in g.lower(), g  # the end-call phrase
+        assert not g.lower().startswith("cu plăcere"), g
+
+
+def test_the_caller_is_told_it_is_a_machine_before_the_greeting(monkeypatch) -> None:
+    """A legal line, spoken before the business's own greeting on every call:
+    an automated assistant, and the call may be recorded (Vapi records by
+    default). Platform-level, not the business's to edit."""
+    from app.voice import assistant as mod
+
+    a = _assistant_for_test(monkeypatch)
+    assert a["firstMessage"].startswith(mod.ANNOUNCEMENT)
+    assert a["firstMessage"].endswith("Bună ziua.")
+    assert "asistent virtual" in mod.ANNOUNCEMENT and "înregistrat" in mod.ANNOUNCEMENT

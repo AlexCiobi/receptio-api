@@ -88,6 +88,12 @@ FILLERS: dict[str, tuple[str, ...]] = {
         "Un moment… vă rog. ", "O clipă… vă rog. ", "Imediat… vă rog. ",
         "Vă rog să-mi acordați un moment… revin imediat. ", "O secundă… vă rog. ",
     ),
+    # An answer to a question of ours. "Da." to "Vă convine?" got no filler
+    # and the model's first word at ~2.3s: 2.5–4.1s of silence on every real
+    # call, and on one the caller started again just as the receptionist
+    # did. A "no" is never applauded.
+    "ack_yes": ("Perfect… mulțumesc. ", "Foarte bine… ", "În regulă… "),
+    "ack_no": ("Am înțeles… ", "În regulă… ", "Nicio problemă… "),
 }
 
 _LOOKUP_WORDS = (
@@ -126,7 +132,21 @@ _UNFINISHED_TAIL = {
 }
 
 #: One-word answers to a question of ours: the model replies in a breath.
-_ACKS = {"da", "nu", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi", "alo", "niciuna", "niciunul", "nimic"}
+_YES = {"da", "ok", "okay", "bine", "sigur", "perfect", "exact", "corect", "așa", "asa", "aha", "îhî", "ihi"}
+_NO = {"nu", "niciuna", "niciunul", "nimic"}
+_ACKS = _YES | _NO | {"alo"}
+#: What may sit around a yes or a no and still leave it one: "Da, e perfect."
+_ACK_GLUE = {"e", "este", "foarte", "chiar", "mulțumesc", "multumesc", "mersi"}
+
+#: The receptionist's closing question. A bare "Nu." to it is the caller
+#: leaving, not an answer to think about — through the model it took
+#: 2.6–3.7s to reach "La revedere" on every real call.
+_ANYTHING_ELSE = (
+    "altceva", "alte întrebări", "alte intrebari", "vă mai pot ajuta", "va mai pot ajuta",
+    "mai aveți", "mai aveti", "mai doriți", "mai doriti",
+)
+#: What a "no, that is all" may be made of, besides the no itself.
+_NO_THANKS = _NO | {"mulțumesc", "multumesc", "mersi", "atât", "atat", "e", "asta", "tot", "bine", "ok", "frumos", "mult"}
 
 
 #: An explicit farewell. "Mulțumesc" alone is not one — a caller who thanks
@@ -151,6 +171,11 @@ GOODBYES = (
     "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
     "Cu plăcere, vă așteptăm. La revedere!",
     "Mulțumim și noi. O zi bună! La revedere!",
+)
+#: After a plain "Nu." to "altceva?" — nothing was thanked, so no "Cu plăcere".
+CLOSING_GOODBYES = (
+    "Vă mulțumim pentru apel. O zi frumoasă! La revedere!",
+    "În regulă, vă mulțumim. O zi bună! La revedere!",
 )
 
 
@@ -231,20 +256,34 @@ GOODBYE_GRACE = 1.0
 HESITATION_GRACE = 2.5
 
 
-def is_farewell(text: str) -> bool:
+def is_farewell(text: str, asked_before: str = "") -> bool:
     """A turn that is only a goodbye, with nothing else in it to answer.
 
     The one turn whose right answer needs no model: on a real call the model
     took 2.9s to produce "O zi frumoasă și dumneavoastră", and the caller
     waited 4.3s in silence for it. The reply here ends the call, because it
     contains Vapi's end-call phrase — exactly what the model's reply did.
+
+    `asked_before` is the receptionist's last line: a bare "Nu." is a goodbye
+    only when it answers "Mai aveți nevoie de altceva?".
     """
     cleaned = re.sub(r"[^\w\s-]", " ", text.lower())
     t = " " + " ".join(cleaned.split()) + " "
+    words = t.split()
+    if any(k in asked_before.lower() for k in _ANYTHING_ELSE) and words and set(words) <= _NO_THANKS and set(words) & _NO:
+        return True
     if not any(f in t for f in _FAREWELLS) and not any(c in t for c in _CLOSERS):
         return False
     # Anything that asks for something means the goodbye is not the whole turn.
     return not any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS + (" cât ", " cat ", " când ", " unde ", " cum ", " dacă ", " daca ")) and "?" not in text
+
+
+def closing_goodbye(text: str) -> str:
+    """The goodbye for a farewell turn: "Cu plăcere" only answers a thank-you."""
+    t = text.lower()
+    if any(w in t for w in ("mulțumesc", "multumesc", "mersi")):
+        return random.choice(GOODBYES)
+    return random.choice(CLOSING_GOODBYES)
 
 
 #: A word that is only a sound: "ăăă", "aaaa", "hmmm", "ăh". The caller is
@@ -314,7 +353,12 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
     # Short turns — a name, "niciuna", "la zece" — are answered by the model in
     # about a second; a filler there is noise, and on a fragment it is an
     # interruption. Three words is where a request begins to take shape.
-    if all(w in _ACKS for w in words):
+    ws = set(words)
+    # A yes or a no to a question of ours gets a word at once; said into
+    # nothing ("Da." after "Am notat.") it gets none, as before.
+    if asked_before.rstrip().endswith("?") and ws & (_YES | _NO) and ws <= _YES | _NO | _ACK_GLUE:
+        return _pick(FILLERS["ack_no" if ws & _NO else "ack_yes"], spoken_before)
+    if ws <= _ACKS:
         return None
     if any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS) or wants_time(text):
         return None
@@ -493,8 +537,10 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(wait(), media_type="text/event-stream")
 
-    if is_farewell(text):
-        goodbye = random.choice(GOODBYES)
+    asked_before = _last_assistant_text(messages)
+
+    if is_farewell(text, asked_before):
+        goodbye = closing_goodbye(text)
 
         async def farewell():
             await asyncio.sleep(GOODBYE_GRACE)
@@ -508,7 +554,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(farewell(), media_type="text/event-stream")
 
-    filler = filler_for(text, _spoken.get(ctx.conversation_key, []), _last_assistant_text(messages))
+    filler = filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
     async def stream():
