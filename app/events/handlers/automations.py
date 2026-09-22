@@ -53,9 +53,10 @@ REMINDER_TEMPLATE_BODY = (
     "Dacă nu mai puteți ajunge, vă rugăm să ne anunțați la {phone}. Vă mulțumim!"
 )
 
-#: Nobody wants a reminder at two in the morning. The window is wider than the
-#: one for outbound calls in app/voice/outbound.py — a message can be read later,
-#: a ringing phone cannot be unrung.
+#: Nobody wants a reminder at two in the morning. A message can be read later,
+#: which is why reminders go out as messages: outbound calls were built once
+#: (app/voice/outbound.py, removed 22 Sept 2026, in git history) and dropped —
+#: WhatsApp costs a fraction, and the customer can cancel in the same thread.
 QUIET_START, QUIET_END = time(8, 0), time(21, 0)
 
 
