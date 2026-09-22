@@ -356,18 +356,26 @@ _thinkers: set[str] = set()
 THINKING_GRACE = 1.5
 
 
-def grace_for(text: str, call_id: str) -> float:
+def grace_for(text: str, call_id: str, asked_before: str = "") -> float:
     """The extra wait before the filler on this turn, for this caller.
 
-    A bare answer to a question of ours is never made to wait — a "Da." is
-    not a pause for thought.
+    Only a turn that could still be growing waits. A turn that ends in "?"
+    is finished — the rule `looks_unfinished` already keeps — and so is an
+    answer to a question of ours: a name, a yes, a time. Waiting on those
+    cost 2.1–2.9s before her first sound on every turn of a real call,
+    which is what the caller felt as slow.
     """
     words = re.sub(r"[^\w\s-]", " ", text.lower()).split()
     if thinks_aloud(text):
         if len(_thinkers) > 2000:
             _thinkers.clear()
         _thinkers.add(call_id)
-    if call_id not in _thinkers or set(words) <= _YES | _NO | _ACK_GLUE:
+    if call_id not in _thinkers:
+        return 0.0
+    if text.rstrip().endswith("?"):
+        return 0.0
+    answering = asked_before.rstrip().endswith("?")
+    if set(words) <= _YES | _NO | _ACK_GLUE or (answering and len(words) <= 4):
         return 0.0
     return THINKING_GRACE
 
@@ -615,7 +623,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
     filler = filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
-    grace = grace_for(text, ctx.conversation_key) if filler else 0.0
+    grace = grace_for(text, ctx.conversation_key, asked_before) if filler else 0.0
 
     async def stream():
         spoken = False

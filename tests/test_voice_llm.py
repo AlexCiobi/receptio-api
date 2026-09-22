@@ -322,7 +322,9 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
     assert a["voice"]["stability"] == 0.5, "the setting of the call he liked best"
-    assert "speed" not in a["voice"], "0.9 sounded drawn out"
+    # 0.9 sounded drawn out on a real call and was reverted; 0.95 is the
+    # answer to "se grăbește și nu vorbește clar" (22 Sept).
+    assert a["voice"]["speed"] == 0.95
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 
@@ -576,3 +578,33 @@ def test_the_announcement_thanks_the_caller(monkeypatch) -> None:
 
     assert mod.ANNOUNCEMENT.endswith("Mulțumim frumos.")
     assert "poate fi înregistrat. Mulțumim frumos." in mod.ANNOUNCEMENT
+
+
+def test_a_thinker_is_not_made_to_wait_on_a_turn_they_finished() -> None:
+    """The 1.5s that stopped the talk-over cost 2.1–2.9s before her first
+    sound on every turn of the 22 Sept call — "parcă s-a mișcat greunel".
+    A turn that ends in "?" is finished (the rule `looks_unfinished` already
+    keeps), and so is a short answer to a question of ours: neither is a
+    pause for thought. Only an unfinished-looking turn from someone who has
+    thought aloud still waits."""
+    thinking = "Bună ziua. Ăă, mă dor. Foarte tare dinții, nu știu, e..."
+    assert llm.grace_for(thinking, "call-t2") == llm.THINKING_GRACE
+
+    # ends with a question mark — he is done, whatever else is in the turn
+    asked = llm.grace_for("Da, aș dori să știu, vă rog frumos, ă. Cât costă detartrajul?", "call-t2")
+    assert asked == 0, asked
+    # a name, right after we asked for it
+    assert llm.grace_for("Ciobanu-Alexandru.", "call-t2", "Îmi spuneți numele complet, vă rog?") == 0
+    # the 21 Sept turn that talked over him: complete-looking, no question
+    assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-t2") == llm.THINKING_GRACE
+    # someone who never thought aloud waits for nothing
+    assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent2") == 0
+
+
+def test_the_voice_is_given_room_to_speak_clearly(monkeypatch) -> None:
+    """"Se grăbește și nu vorbește clar" on the fillers. Level 3 is
+    ElevenLabs' second-strongest latency optimisation and it costs prosody;
+    the 1.5s saved above pays for the ~150ms it returns."""
+    a = _assistant_for_test(monkeypatch)
+    assert a["voice"]["optimizeStreamingLatency"] <= 1
+    assert a["voice"]["speed"] == 0.95

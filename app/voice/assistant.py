@@ -91,9 +91,17 @@ async def build_assistant(business_id: str) -> dict:
             "voiceId": settings.voice_id,
             # flash is ElevenLabs' lowest-latency model and speaks Romanian.
             "model": "eleven_flash_v2_5",
-            # Level 4 also turns off ElevenLabs' text normaliser, and with it
-            # the way numbers, dates and punctuation are read. 3 keeps it.
-            "optimizeStreamingLatency": 3,
+            # ElevenLabs' latency optimisations cost prosody, and the
+            # fillers are where that showed: "se grăbește și nu vorbește
+            # clar" on "Imediat, vă rog". Level 1 is the mildest that still
+            # optimises; it gives back ~150ms of the 1.5s the thinking
+            # grace no longer spends on finished turns. (4 would also turn
+            # off the text normaliser, and with it how numbers and times
+            # are read.)
+            "optimizeStreamingLatency": 1,
+            # "Clar și calm." 0.9 was too slow on a real call; a tenth of
+            # that is the step. ElevenLabs' range is 0.7–1.2.
+            "speed": 0.95,
             # 0.5 let the greeting and the first answer sound like two
             # different people, Alexandru said. Higher is steadier between
             # generations at some cost in expressiveness.
