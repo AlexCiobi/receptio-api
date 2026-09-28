@@ -43,11 +43,18 @@ async def templates() -> list[dict]:
         """,
         list(TEMPLATE_SLUGS),
     )
-    return [dict(r) for r in rows]
+    # The demo phone line's templates are not the playground's to show.
+    return [dict(r) for r in rows if r["slug"] in TEMPLATE_SLUGS]
 
 
-async def create(template_slug: str, caller_phone: str | None, ip: str | None) -> dict:
-    """Clone a template into a fresh sandbox. Returns the new business row."""
+async def create(
+    template_slug: str, caller_phone: str | None, ip: str | None, automations: bool = True
+) -> dict:
+    """Clone a template into a fresh sandbox. Returns the new business row.
+
+    `automations=False` for the demo phone line: a caller there gets no
+    WhatsApp confirmation from a business that does not exist.
+    """
     template = await db.fetchrow(
         "select id from businesses where slug = $1 and is_template", template_slug
     )
@@ -77,11 +84,12 @@ async def create(template_slug: str, caller_phone: str | None, ip: str | None) -
     await copy_knowledge_base(str(template["id"]), str(new_id))
 
     # The insert trigger seeded the rows switched off, as for any business.
-    await db.execute(
-        "update automations set enabled = true where business_id = $1 and type = any($2::text[])",
-        new_id,
-        list(ENABLED_AUTOMATIONS),
-    )
+    if automations:
+        await db.execute(
+            "update automations set enabled = true where business_id = $1 and type = any($2::text[])",
+            new_id,
+            list(ENABLED_AUTOMATIONS),
+        )
 
     # Future-dated, like a reminder: the outbox deletes it when the time comes,
     # and a restart in between loses nothing.
