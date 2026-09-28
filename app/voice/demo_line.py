@@ -42,6 +42,8 @@ class Trade:
     caller_is: str
     #: Words that name the trade when the caller says it instead of pressing.
     words: tuple[str, ...]
+    #: What the caller is invited to try.
+    try_this: str = "cereți o programare sau întrebați de prețuri și program"
 
 
 #: Key → trade. Order is the menu's order, 1 to 9 then 0.
@@ -49,7 +51,8 @@ TRADES: dict[str, Trade] = {
     "1": Trade("template-clinica", "clinici dentare și cabinete medicale", "un pacient",
                ("stomatolog", "dentist", "dentar", "dinți", "medical", "medic", "clinic")),
     "2": Trade("template-restaurant", "restaurante și magazine", "un client",
-               ("restaurant", "cafenea", "bistro", "magazin", "mâncare", "mancare")),
+               ("restaurant", "cafenea", "bistro", "magazin", "mâncare", "mancare"),
+               "rezervați o masă sau întrebați de meniu și program"),
     "3": Trade("template-salon", "saloane și frizerii", "un client",
                ("salon", "frizer", "coafur", "barber", "manichiur", "cosmetic", "înfrumuseț", "infrumuset")),
     "4": Trade("template-service", "service auto", "un client",
@@ -59,9 +62,11 @@ TRADES: dict[str, Trade] = {
     "6": Trade("template-fitness", "săli de fitness", "un client",
                ("fitness", "sală", "sala", "yoga", "pilates", "antrenor", "sport")),
     "7": Trade("template-hotel", "hoteluri și pensiuni", "un turist",
-               ("hotel", "pensiun", "cazare", "cameră", "camera")),
+               ("hotel", "pensiun", "cazare", "cameră", "camera"),
+               "rezervați o cameră sau întrebați de prețuri"),
     "8": Trade("template-imobiliare", "imobiliare", "un client",
-               ("imobiliar", "apartament", "vizionare", "chirie", "casă")),
+               ("imobiliar", "apartament", "vizionare", "chirie", "casă"),
+               "cereți o vizionare sau întrebați de oferte"),
     "9": Trade("template-birou", "avocați și contabili", "un client",
                ("avocat", "contabil", "notar", "juridic", "birou", "consultanță", "consultanta")),
     "0": Trade("template-receptio", "", "", ("receptio", "cum funcționează", "cum functioneaza", "despre voi")),
@@ -241,7 +246,7 @@ async def intro(key: str) -> str:
         return f"Sigur. {greeting}"
     return (
         f"Gata! De acum sunt recepționera de la {t['name']}. Vorbiți cu mine ca "
-        f"{trade.caller_is}: cereți o programare sau întrebați de prețuri și program. "
+        f"{trade.caller_is}: {trade.try_this}. "
         f"{greeting}"
     )
 
