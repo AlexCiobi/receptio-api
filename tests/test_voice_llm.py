@@ -126,7 +126,7 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
-    assert a["voice"]["model"] == "eleven_flash_v2_5"
+    assert a["voice"]["model"] == "eleven_turbo_v2_5"
     assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
     assert a["voice"]["optimizeStreamingLatency"] <= 3, "level 4 turns off text normalisation"
     assert "tool-calls" not in a["serverMessages"]

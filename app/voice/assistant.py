@@ -89,8 +89,11 @@ async def build_assistant(business_id: str) -> dict:
         "voice": {
             "provider": "11labs",
             "voiceId": settings.voice_id,
-            # flash is ElevenLabs' lowest-latency model and speaks Romanian.
-            "model": "eleven_flash_v2_5",
+            # turbo over flash: "uneori nu vorbește foarte clar" came back on
+            # the demo line (28 Sept), and flash is ElevenLabs' fastest and
+            # least articulate model. Turbo is the same voice with clearer,
+            # steadier diction for ~100ms more; the filler hides it.
+            "model": "eleven_turbo_v2_5",
             # ElevenLabs' latency optimisations cost prosody, and the
             # fillers are where that showed: "se grăbește și nu vorbește
             # clar" on "Imediat, vă rog". Level 1 is the mildest that still

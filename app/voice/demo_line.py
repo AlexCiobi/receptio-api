@@ -38,38 +38,36 @@ class Trade:
     template: str
     #: What the menu says, after "tasta ...".
     label: str
-    #: Who the caller should pretend to be.
-    caller_is: str
     #: Words that name the trade when the caller says it instead of pressing.
     words: tuple[str, ...]
     #: What the caller is invited to try.
-    try_this: str = "cereți o programare sau întrebați de prețuri și program"
+    try_this: str = "face o programare sau întreba de prețuri și program"
 
 
 #: Key → trade. Order is the menu's order, 1 to 9 then 0.
 TRADES: dict[str, Trade] = {
-    "1": Trade("template-clinica", "clinici dentare și cabinete medicale", "un pacient",
+    "1": Trade("template-clinica", "clinici dentare și cabinete medicale",
                ("stomatolog", "dentist", "dentar", "dinți", "medical", "medic", "clinic")),
-    "2": Trade("template-restaurant", "restaurante și magazine", "un client",
+    "2": Trade("template-restaurant", "restaurante și magazine",
                ("restaurant", "cafenea", "bistro", "magazin", "mâncare", "mancare"),
-               "rezervați o masă sau întrebați de meniu și program"),
-    "3": Trade("template-salon", "saloane și frizerii", "un client",
+               "rezerva o masă sau întreba de meniu și program"),
+    "3": Trade("template-salon", "saloane și frizerii",
                ("salon", "frizer", "coafur", "barber", "manichiur", "cosmetic", "înfrumuseț", "infrumuset")),
-    "4": Trade("template-service", "service auto", "un client",
+    "4": Trade("template-service", "service auto",
                ("service", "auto", "mașin", "masin", "itp", "vulcaniz")),
-    "5": Trade("template-veterinar", "clinici veterinare", "stăpânul unui animal",
+    "5": Trade("template-veterinar", "clinici veterinare",
                ("veterinar", "animal", "câine", "caine", "pisic")),
-    "6": Trade("template-fitness", "săli de fitness", "un client",
+    "6": Trade("template-fitness", "săli de fitness",
                ("fitness", "sală", "sala", "yoga", "pilates", "antrenor", "sport")),
-    "7": Trade("template-hotel", "hoteluri și pensiuni", "un turist",
+    "7": Trade("template-hotel", "hoteluri și pensiuni",
                ("hotel", "pensiun", "cazare", "cameră", "camera"),
-               "rezervați o cameră sau întrebați de prețuri"),
-    "8": Trade("template-imobiliare", "imobiliare", "un client",
+               "rezerva o cameră sau întreba de prețuri"),
+    "8": Trade("template-imobiliare", "imobiliare",
                ("imobiliar", "apartament", "vizionare", "chirie", "casă"),
-               "cereți o vizionare sau întrebați de oferte"),
-    "9": Trade("template-birou", "avocați și contabili", "un client",
+               "cere o vizionare sau întreba de oferte"),
+    "9": Trade("template-birou", "avocați și contabili",
                ("avocat", "contabil", "notar", "juridic", "birou", "consultanță", "consultanta")),
-    "0": Trade("template-receptio", "", "", ("receptio", "cum funcționează", "cum functioneaza", "despre voi")),
+    "0": Trade("template-receptio", "", ("receptio", "cum funcționează", "cum functioneaza", "despre voi")),
 }
 
 #: Trades whose words overlap another's are tried first ("clinică veterinară"
@@ -238,16 +236,21 @@ async def _template(slug: str) -> dict:
 
 
 async def intro(key: str) -> str:
-    """What the caller hears the moment they choose a trade."""
+    """What the caller hears the moment they choose a trade.
+
+    Short sentences, no colon, no second greeting. The first version said
+    "Vorbiți cu mine ca un client: cereți o programare..." and then the
+    business's own greeting; on the first real call it came out as "Vorbim.
+    Cu mine ca un client. Ce. O programare", and the salon's greeting spoke
+    to the caller as "tu" right after "dumneavoastră".
+    """
     trade = TRADES[key]
-    t = await _template(trade.template)
-    greeting = t["greeting"] or f"Bună ziua, {t['name']}. Cu ce vă pot ajuta?"
     if key == "0":
-        return f"Sigur. {greeting}"
+        return "Sigur. Ce ați vrea să aflați despre Receptio?"
+    t = await _template(trade.template)
     return (
-        f"Gata! De acum sunt recepționera de la {t['name']}. Vorbiți cu mine ca "
-        f"{trade.caller_is}: {trade.try_this}. "
-        f"{greeting}"
+        f"Gata! Acum vorbiți cu recepția de la {t['name']}. "
+        f"Puteți {trade.try_this}, ca un client adevărat. Cu ce vă pot ajuta?"
     )
 
 

@@ -488,9 +488,14 @@ class InternalBooking:
             minutes = got or minutes
 
         staff = await db.fetch(
-            "select id, name from kb_staff where business_id = $1 and active order by name",
+            "select id, name, role, specialties from kb_staff where business_id = $1 and active order by name",
             business_id,
         )
+        if service_id:
+            service_name = await db.fetchval(
+                "select name from kb_services where id = $1 and business_id = $2", service_id, business_id
+            )
+            staff = rank_staff(staff, service_name or "")
         taken = await db.fetch(
             """
             select staff_id, starts_at, ends_at from appointments
@@ -789,6 +794,46 @@ def _serialise(content: Any) -> Any:
     if hasattr(content, "to_dict"):
         return content.to_dict()
     return str(content)
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:4] for w in re.findall(r"\w+", text.casefold()) if len(w) >= 4}
+
+
+def rank_staff(staff: list, service_name: str) -> list:
+    """The colleagues who do this service, best match first.
+
+    The slot search took the first free colleague by name for every service:
+    on a real call "tuns bărbați" came back with Ioana, the balayage stylist,
+    never Vlad the barber, and the receptionist told the caller the barber
+    had no time all week, in an empty diary. A specialty written inside the
+    service name ("tuns bărbați" in "Tuns bărbați") is the strongest match, a
+    shared word ("revizii" / "Revizie periodică") a weaker one. Whoever
+    matches at least half as well as the best does the service; if nobody
+    matches at all, everybody does, as before.
+    """
+    wanted = service_name.casefold()
+    wanted_stems = _stems(service_name)
+
+    def score(member) -> int:
+        total = 0
+        # Specialties only: a role ("masă", "cameră") is inside every
+        # service name of its business and would rank everyone the same.
+        for spec in member["specialties"] or []:
+            spec = spec.casefold().strip()
+            if not spec:
+                continue
+            if spec in wanted:
+                total += 10 + len(spec)
+            else:
+                total += 3 * len(_stems(spec) & wanted_stems)
+        return total
+
+    scored = [(score(m), m) for m in staff]
+    best = max((sc for sc, _ in scored), default=0)
+    if best == 0:
+        return list(staff)
+    return [m for sc, m in sorted(scored, key=lambda x: -x[0]) if sc * 2 >= best]
 
 
 def _ceil_to_half_hour(dt: datetime) -> datetime:
