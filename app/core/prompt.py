@@ -32,6 +32,12 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # rewrites clock times into words, this keeps the model from padding.
         "Orele le spui ca în vorbire: „ora nouă”, „nouă și jumătate”, "
         "„treisprezece și un sfert” — niciodată „09:00”. "
+        # "45 de minute" and "120 lei" came out as "45. De minute. Și costă.
+        # 100. 20 lei" on a real call (9 Oct): the voice reads digits in
+        # bursts. Words it reads at the pace of speech, with the right gender.
+        "La fel prețurile, duratele și orice alt număr: scrie-le în litere, cum le "
+        "spui, „o sută douăzeci de lei”, „patruzeci și cinci de minute”, „două "
+        "persoane”, niciodată cu cifre. „RON” se spune „lei”. "
         # The voice endpoint says "un moment" the instant the caller stops
         # talking; on a real call the model then opened with "Vă spun imediat"
         # and the caller heard two fillers in a row. And "Bună ziua" answered

@@ -89,30 +89,28 @@ async def build_assistant(business_id: str) -> dict:
         "voice": {
             "provider": "11labs",
             "voiceId": settings.voice_id,
-            # turbo over flash: "uneori nu vorbește foarte clar" came back on
-            # the demo line (28 Sept), and flash is ElevenLabs' fastest and
-            # least articulate model. Turbo is the same voice with clearer,
-            # steadier diction for ~100ms more; the filler hides it.
-            "model": "eleven_turbo_v2_5",
-            # ElevenLabs' latency optimisations cost prosody, and the
-            # fillers are where that showed: "se grăbește și nu vorbește
-            # clar" on "Imediat, vă rog". Level 1 is the mildest that still
-            # optimises; it gives back ~150ms of the 1.5s the thinking
-            # grace no longer spends on finished turns. (4 would also turn
-            # off the text normaliser, and with it how numbers and times
-            # are read.)
-            "optimizeStreamingLatency": 1,
-            # "Clar și calm." 0.9 was too slow on a real call; a tenth of
-            # that is the step. ElevenLabs' range is 0.7–1.2.
-            "speed": 0.95,
-            # 0.5 let the greeting and the first answer sound like two
-            # different people, Alexandru said. Higher is steadier between
-            # generations at some cost in expressiveness.
-            # 0.5 is the setting of the call Alexandru liked best; 0.7 made
-            # sentence endings sound odd to him ("ceva la final de
-            # propoziție") and the accent different.
+            # The voice as it sounds on ElevenLabs, where Alexandru chose it:
+            # the full multilingual v2 model and ElevenLabs' own default
+            # settings. On the phone it ran on flash, then turbo, with speed
+            # 0.95 and a latency optimisation, and on 9 Oct he said it was
+            # not the voice he gave us: "grăbită, uneori foarte lent,
+            # prelungea ciudat cuvintele". Measured on that call, her pace
+            # swung from 12.6 to 22.8 characters a second between one line
+            # and the next. The fast models are where that came from: they
+            # trade prosody for speed, and the fillers (short lines, read
+            # alone) came out rushed while long answers dragged at 0.95.
+            # Multilingual v2 costs a few hundred ms more before the first
+            # sound; the filler still goes out the instant the caller stops.
+            "model": "eleven_multilingual_v2",
+            # 0 = no latency optimisation: each level above it is paid for in
+            # prosody, and the voice is what he asked for.
+            "optimizeStreamingLatency": 0,
+            # ElevenLabs' defaults for a library voice, which is how it sounds
+            # in the library. No `speed`: 0.95 and 0.9 both dragged.
             "stability": 0.5,
             "similarityBoost": 0.75,
+            "style": 0,
+            "useSpeakerBoost": True,
             # Vapi cuts the model's text into pieces for the voice, and by
             # default it cuts at commas too — "Am notat," and "un moment." were
             # synthesised as two utterances, which is why the comma had no

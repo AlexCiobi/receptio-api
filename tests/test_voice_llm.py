@@ -126,9 +126,9 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
-    assert a["voice"]["model"] == "eleven_turbo_v2_5"
+    assert a["voice"]["model"] == "eleven_multilingual_v2", "the voice as it sounds on ElevenLabs"
     assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
-    assert a["voice"]["optimizeStreamingLatency"] <= 3, "level 4 turns off text normalisation"
+    assert a["voice"]["optimizeStreamingLatency"] == 0, "every level is paid for in prosody"
     assert "tool-calls" not in a["serverMessages"]
 
 
@@ -250,14 +250,16 @@ def test_fillers_are_varied_across_the_pool() -> None:
     assert any("acorda" in p for pool in llm.FILLERS.values() for p in pool), "the phrase Alexandru asked for"
 
 
-def test_fillers_are_whole_phrases_with_a_pause() -> None:
+def test_fillers_are_whole_phrases_in_plain_punctuation() -> None:
     """"Imediat." was 0.1s of rushed audio on a real call: a one-word chunk is
-    read fast and flat. Every filler is at least two words with a pause the
-    voice honours — the ellipsis, not a comma (read in one breath) and not
-    `<break>` (read aloud)."""
+    read fast and flat, so every filler is at least two words. No ellipsis:
+    ElevenLabs reads it as a hesitation and drew out the word before it
+    ("prelungea ciudat cuvintele", 9 Oct). No `<break>`: read aloud."""
     for pool in list(llm.FILLERS.values()) + list(llm.BRIDGE.values()):
         for p in pool:
-            assert len(p.split()) >= 2 and "… " in p and "," not in p, p
+            assert len(p.split()) >= 2, p
+            assert "…" not in p and "..." not in p and "<break" not in p, p
+            assert p.rstrip().endswith((".", "?", "!")), p
 
 
 def test_the_greeting_vapi_spoke_opens_our_record_once(client: TestClient) -> None:
@@ -322,9 +324,8 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
     assert a["voice"]["stability"] == 0.5, "the setting of the call he liked best"
-    # 0.9 sounded drawn out on a real call and was reverted; 0.95 is the
-    # answer to "se grăbește și nu vorbește clar" (22 Sept).
-    assert a["voice"]["speed"] == 0.95
+    # 0.9 and 0.95 both dragged on real calls; ElevenLabs' own pace.
+    assert "speed" not in a["voice"]
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 
@@ -601,10 +602,17 @@ def test_a_thinker_is_not_made_to_wait_on_a_turn_they_finished() -> None:
     assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent2") == 0
 
 
-def test_the_voice_is_given_room_to_speak_clearly(monkeypatch) -> None:
-    """"Se grăbește și nu vorbește clar" on the fillers. Level 3 is
-    ElevenLabs' second-strongest latency optimisation and it costs prosody;
-    the 1.5s saved above pays for the ~150ms it returns."""
+def test_the_voice_is_the_one_he_chose_as_it_sounds_on_elevenlabs(monkeypatch) -> None:
+    """"Grăbită, uneori foarte lent, prelungea ciudat cuvintele" (9 Oct): her
+    pace swung from 12.6 to 22.8 characters a second within one call, on
+    turbo at speed 0.95 with a latency optimisation. The voice he chose, on
+    the full model, with ElevenLabs' own defaults."""
+    from app.config import settings as s
+
     a = _assistant_for_test(monkeypatch)
-    assert a["voice"]["optimizeStreamingLatency"] <= 1
-    assert a["voice"]["speed"] == 0.95
+    v = a["voice"]
+    assert v["voiceId"] == s.voice_id == "k1tFw6wFoibtJrwu6GTz"
+    assert v["model"] == "eleven_multilingual_v2"
+    assert v["optimizeStreamingLatency"] == 0
+    assert "speed" not in v
+    assert (v["stability"], v["similarityBoost"], v["style"], v["useSpeakerBoost"]) == (0.5, 0.75, 0, True)
