@@ -116,35 +116,33 @@ async def build_assistant(business_id: str) -> dict:
         "voice": {
             "provider": "11labs",
             "voiceId": settings.voice_id,
-            # Eleven v4 Turbo, ElevenLabs' real-time model (28 Sept 2026),
-            # ~150ms to first sound. On 10 Oct he heard it and said only that
-            # it was a little slow; on Flash v2.5 at 1.1, the call after, "n-a
-            # vorbit clar, a avut un pisat de accent". v4 Turbo has no speed
-            # setting, so the pace is ElevenLabs' own: 14.9 characters a
-            # second on the greeting. On 9 Oct turbo v2.5 swung from 12.6 to
-            # 22.8 between lines, and multilingual v2 took ~520ms to start.
-            "model": "eleven_v4_turbo",
-            # Romanian on every chunk, a two-word filler included: without
-            # it the model guesses the language per request, and "la un
-            # moment dat a avut altă voce" (28 Sept) is what a wrong guess
-            # sounds like.
-            "language": "ro",
-            # The only setting v4 Turbo reads through Vapi (speed, style,
-            # similarity, speaker boost and the latency optimisation are
-            # ignored by it); 0.5 is ElevenLabs' default.
+            # Multilingual v2 at 1.15, his choice on 10 Oct. On v4 Turbo she was
+            # "prea lentă" and put an accent on word endings "zici că e horny".
+            # Through Vapi v4 Turbo takes neither speed nor stability:
+            # measured, speed 1.15 left the greeting at 14.5–14.8 characters a
+            # second, and stability 1.0 left her pitch swinging 3.7–3.9
+            # semitones. Multilingual v2 was the calmest measured (2.9, and a
+            # lower pitch) and takes speed: 17.9 characters a second at 1.1.
+            # It starts ~0.4s later than v4 on every line (voice latency
+            # 470–720ms against ~200); he took that trade. Flash v2.5 was
+            # rejected outright: "n-a vorbit clar, a avut un pisat de accent".
+            "model": "eleven_multilingual_v2",
+            "speed": 1.15,
+            # Measured calm already at ElevenLabs' default; 0.7 was "plat"
+            # on 21 Sept.
             "stability": 0.5,
-            # If v4 Turbo fails, the same voice on multilingual v2 rather
-            # than Vapi's English error voice.
+            # Every level above 0 is paid for in prosody.
+            "optimizeStreamingLatency": 0,
+            # If multilingual v2 fails, the same voice on v4 Turbo, held to
+            # Romanian: clear, only slower.
             "fallbackPlan": {
                 "voices": [
                     {
                         "provider": "11labs",
                         "voiceId": settings.voice_id,
-                        "model": "eleven_multilingual_v2",
+                        "model": "eleven_v4_turbo",
+                        "language": "ro",
                         "stability": 0.5,
-                        # Vapi's default latency optimisation is level 3,
-                        # paid for in prosody.
-                        "optimizeStreamingLatency": 0,
                         # Its own plan, or Vapi's English formatters again.
                         "chunkPlan": CHUNK_PLAN,
                     }
