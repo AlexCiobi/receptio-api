@@ -668,7 +668,7 @@ def test_the_number_answers_as_the_business_it_belongs_to(monkeypatch) -> None:
 
     out = asyncio.run(run())
     assert out == {"assistant": {"name": "Receptio — dentplus-id"}}
-    assert warmed == [("dentplus-id", "voice")]
+    assert warmed[0] == ("dentplus-id", "voice")
 
 
 def test_a_question_after_totul_e_clar_gets_its_filler() -> None:
@@ -691,3 +691,88 @@ def test_the_waits_are_short_enough_to_feel_like_an_answer() -> None:
     pauses to think, and the goodbye a moment for a continuation."""
     assert llm.THINKING_GRACE <= 0.7
     assert llm.GOODBYE_GRACE <= 0.6
+
+
+def test_the_model_is_kept_warm_for_the_whole_call(monkeypatch) -> None:
+    """10 Oct, measured: after more than ~6s without a request, the model's
+    first word takes 1.46–1.49s; with a max_tokens=0 request 0.5–3s before,
+    0.62–0.67s. A caller is quiet longer than that between turns, every
+    turn. So from the moment the call is answered until its end-of-call
+    report, the prefix is warmed every few seconds."""
+    import asyncio
+
+    from app.channels.voice import router as voice_router
+
+    monkeypatch.setattr(voice_router, "KEEP_WARM_EVERY", 0.01)
+
+    class _Businesses:
+        async def by_voice_number(self, number):
+            return {"id": "dentplus-id", "slug": "dentplus"}
+
+    class _Repos:
+        businesses = _Businesses()
+
+    warmed = []
+
+    class _Orchestrator:
+        async def warm(self, business_id, channel):
+            warmed.append(business_id)
+
+    async def _build(business_id):
+        return {"name": "x"}
+
+    from app.voice import assistant as mod
+
+    monkeypatch.setattr(mod, "build_assistant", _build)
+
+    async def run():
+        call = {"id": "call-warm", "phoneNumber": {"number": "+12192857454"}}
+        await voice_router._assistant_request({"call": call}, _Repos(), _Orchestrator())
+        await asyncio.sleep(0.1)
+        during = len(warmed)
+        voice_router.stop_keeping_warm("call-warm")
+        await asyncio.sleep(0.05)
+        after = len(warmed)
+        await asyncio.sleep(0.1)
+        return during, after, len(warmed)
+
+    during, after, later = asyncio.run(run())
+    assert during >= 3, "warmed again and again while the call is on"
+    assert later == after, "and not once after the call ended"
+    assert "call-warm" not in voice_router._warming
+
+
+def test_the_warm_up_writes_no_words_and_matches_real_turns(monkeypatch) -> None:
+    """max_tokens=0: the API runs the prefill and returns, nothing is
+    generated or billed as output. Same model, thinking, effort, system and
+    tools as a real voice turn, or it warms a prefix no turn reads."""
+    import asyncio
+
+    import app.core.orchestrator as orch
+    from app.core.deps import Dependencies
+    from app.models.conversation import Channel
+    from app.models.kb import KnowledgeBase
+
+    sent = []
+
+    class _Messages:
+        async def create(self, **kw):
+            sent.append(kw)
+
+    class _Client:
+        def __init__(self, *a, **k):
+            self.messages = _Messages()
+
+    class _KB:
+        async def get(self, business_id):
+            return KnowledgeBase(business_id=business_id, name="Clinica Test")
+
+    monkeypatch.setattr(orch, "AsyncAnthropic", _Client)
+    o = orch.Orchestrator(Dependencies(kb=_KB(), retrieval=None, conversations=None, contacts=None, booking=None))
+    asyncio.run(o.warm("b1", Channel.VOICE))
+    (kw,) = sent
+    assert kw["max_tokens"] == 0
+    assert "stream" not in kw
+    assert kw["model"] == settings.voice_model
+    assert kw["thinking"] == {"type": "adaptive"} and kw["output_config"] == {"effort": "low"}
+    assert kw["system"] and kw["tools"]

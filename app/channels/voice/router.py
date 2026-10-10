@@ -63,6 +63,7 @@ async def receive(
         return await _tool_calls(message, repos, orchestrator)
 
     if kind == "end-of-call-report":
+        stop_keeping_warm((message.get("call") or {}).get("id"))
         await _end_of_call(message, repos)
         return {"ok": True}
 
@@ -101,9 +102,47 @@ async def _assistant_request(
     from app.voice.assistant import build_assistant
 
     assistant = await build_assistant(str(business["id"]))
-    # While the greeting is being spoken, pay the first turn's fixed costs.
-    asyncio.create_task(orchestrator.warm(str(business["id"]), Channel.VOICE))
+    # From the greeting to the end of the call, keep the model warm.
+    keep_warm(orchestrator, str(business["id"]), (message.get("call") or {}).get("id"))
     return {"assistant": assistant}
+
+
+#: How often the model is warmed during a call. A request more than ~6s
+#: after the last one waited 0.8s longer for its first word (10 Oct), and a
+#: caller talks longer than that; a warm-up takes up to ~1.7s itself.
+KEEP_WARM_EVERY = 3.0
+#: Vapi's maxDurationSeconds, and a margin: no loop outlives its call even
+#: if the end-of-call report never arrives.
+KEEP_WARM_FOR = 660.0
+
+#: The loops keeping a call warm, by Vapi call id.
+_warming: dict[str, asyncio.Task] = {}
+
+
+def keep_warm(orchestrator: Orchestrator, business_id: str, call_id: str | None) -> None:
+    """Warm the model now and every few seconds until the call ends."""
+
+    async def loop() -> None:
+        deadline = asyncio.get_running_loop().time() + KEEP_WARM_FOR
+        try:
+            while asyncio.get_running_loop().time() < deadline:
+                await orchestrator.warm(business_id, Channel.VOICE)
+                await asyncio.sleep(KEEP_WARM_EVERY)
+        finally:
+            if call_id and _warming.get(call_id) is asyncio.current_task():
+                _warming.pop(call_id, None)
+
+    if not call_id:
+        asyncio.create_task(orchestrator.warm(business_id, Channel.VOICE))
+        return
+    stop_keeping_warm(call_id)
+    _warming[call_id] = asyncio.create_task(loop())
+
+
+def stop_keeping_warm(call_id: str | None) -> None:
+    task = _warming.pop(call_id, None) if call_id else None
+    if task:
+        task.cancel()
 
 
 async def _tool_calls(

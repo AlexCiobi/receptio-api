@@ -190,19 +190,22 @@ class Orchestrator:
         yield {"type": "done", "reply": Reply(text=text, escalated=True, tools_used=tools_used)}
 
     async def warm(self, business_id: str, channel: Channel) -> None:
-        """Pay the first turn's fixed costs before the caller has said a word.
+        """Pay a turn's fixed costs before the caller has finished speaking.
 
-        Called when a call is answered. The Knowledge Base read fills the
-        fifteen-second cache, and a tiny model call writes the prompt cache
-        for this business, so the first real turn — the one that sets the
-        caller's impression — is not also the slow one. About a cent; the
-        greeting takes four seconds to say, which is plenty of time.
+        The Knowledge Base read fills the fifteen-second cache, and a model
+        request with `max_tokens=0` runs the prefill of this business's
+        prompt and returns, generating nothing. Measured on 10 Oct: after
+        more than ~6s with no request the model's first word took
+        1.46–1.49s; with one of these 0.5–3s before, 0.62–0.67s. The voice
+        channel repeats it every few seconds through a call. Same params as
+        a real turn (model, thinking, effort, system, tools), or it warms a
+        prefix no turn reads.
         """
         try:
             kb = await self._deps.kb.get(business_id)
             ctx = ChannelContext(business_id=business_id, channel=channel, conversation_key="warm")
             params = self._params(ctx, build_system_prompt(kb, channel), build_tools(kb), [{"role": "user", "content": "."}])
-            params["max_tokens"] = 16
+            params["max_tokens"] = 0
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
