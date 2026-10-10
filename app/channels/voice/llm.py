@@ -249,8 +249,9 @@ UNFINISHED_GRACE = 0.9
 #: Before a canned goodbye or "Sigur, vă aștept.": "Nu, atât." — pause —
 #: "Deci rămâne mâine la 9, nu?" on a real call. The goodbye carries the
 #: end-call phrase; spoken on that speculative request it would have hung
-#: up mid-sentence. A moment's wait lets the continuation cancel it.
-GOODBYE_GRACE = 1.0
+#: up mid-sentence. A moment's wait lets the continuation cancel it; 1s
+#: made the goodbye itself slow (2s after his last word, 10 Oct).
+GOODBYE_GRACE = 0.6
 #: Longer when the turn ends in a hesitation: the caller is thinking, and
 #: an answer to "Aș vrea să spun..." is worse than a longer pause.
 HESITATION_GRACE = 2.5
@@ -350,10 +351,12 @@ def thinks_aloud(text: str) -> bool:
 _thinkers: set[str] = set()
 
 #: How long the filler waits on such a turn. If the caller goes on, Vapi
-#: cancels the request and nothing was said; if they were done, the first
-#: sound comes at ~2.6s instead of ~1.1s. The model runs meanwhile, so the
-#: answer itself is not late by it. They went on at 1.2s and 2.2s.
-THINKING_GRACE = 1.5
+#: cancels the request and nothing was said. The model runs meanwhile, so
+#: the answer itself is not late by it. 1.5s once (they went on at 1.2s and
+#: 2.2s); on 10 Oct a single "Ăă" made him a thinker for the whole call, every
+#: filler after came 2.5–3s after his last word, and he said "a răspuns cam
+#: greu". A short wait keeps a breath from being talked over, no more.
+THINKING_GRACE = 0.7
 
 
 def grace_for(text: str, call_id: str, asked_before: str = "") -> float:
@@ -426,7 +429,13 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
         return _pick(FILLERS["ack_no" if ws & _NO else "ack_yes"], spoken_before)
     if ws <= _ACKS:
         return None
-    if any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS) or wants_time(text):
+    # A closing word in a turn that also asks for something is not a closing:
+    # "Totul este clar. Dar am o întrebare… cât costă?" got no filler and three
+    # seconds of silence (10 Oct). The same rule `is_farewell` keeps.
+    asks = "?" in text or any(w in t for w in _LOOKUP_WORDS + _CANCEL_WORDS + _PRICE_WORDS)
+    if not asks and (any(w in t for w in _CLOSING_WORDS) or any(c in t for c in _CLOSERS)):
+        return None
+    if wants_time(text):
         return None
     if any(k in asked_before.lower() for k in _NAME_ASKED) and len(words) <= 4 and not any(w in t for w in _LOOKUP_WORDS + _PRICE_WORDS):
         return _pick(BRIDGE["book_appointment"], spoken_before)

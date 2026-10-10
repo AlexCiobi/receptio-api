@@ -126,7 +126,7 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
-    assert a["voice"]["model"] == "eleven_v4_turbo"
+    assert a["voice"]["model"] == "eleven_flash_v2_5"
     assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
     assert "tool-calls" not in a["serverMessages"]
 
@@ -323,8 +323,9 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
     assert a["voice"]["stability"] == 0.5, "the setting of the call he liked best"
-    # 0.9 and 0.95 both dragged on real calls; ElevenLabs' own pace.
-    assert "speed" not in a["voice"]
+    # 0.9 and 0.95 both dragged on real calls, and v4 Turbo's own pace put
+    # him to sleep (10 Oct): faster than ElevenLabs' default, never slower.
+    assert a["voice"]["speed"] > 1.0
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 
@@ -601,24 +602,22 @@ def test_a_thinker_is_not_made_to_wait_on_a_turn_they_finished() -> None:
     assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent2") == 0
 
 
-def test_the_voice_is_the_one_he_gave_us_in_romanian_on_v4_turbo(monkeypatch) -> None:
-    """10 Oct: the voice he picked on ElevenLabs (gbLy9ep70G3JW53cTzFC), with a
-    Romanian accent and the same pace every time. Eleven v4 Turbo, held to
-    Romanian, with only the settings v4 reads; the same voice on
-    multilingual v2 if v4 fails, rather than Vapi's English error voice."""
+def test_the_voice_is_his_in_romanian_a_little_faster(monkeypatch) -> None:
+    """10 Oct, after his call on v4 Turbo: "vorbește puțin cam încet, te ia
+    somnul". v4 Turbo has no speed setting, so the same voice moved to Flash
+    v2.5, held to Romanian, at 1.1: 17.3 characters a second on the greeting
+    against 14.9, and 16.5–19.1 across fillers and answers on a test call.
+    The same voice on multilingual v2 if Flash fails, at the same pace."""
     from app.config import settings as s
 
     a = _assistant_for_test(monkeypatch)
     v = a["voice"]
     assert v["voiceId"] == s.voice_id == "gbLy9ep70G3JW53cTzFC"
-    assert v["model"] == "eleven_v4_turbo"
-    assert v["language"] == "ro"
+    assert (v["model"], v["language"], v["speed"]) == ("eleven_flash_v2_5", "ro", 1.1)
     assert v["stability"] == 0.5
-    # Vapi: ignored by eleven_v4_turbo. Sent, they would only mislead.
-    for ignored in ("speed", "style", "similarityBoost", "useSpeakerBoost", "optimizeStreamingLatency"):
-        assert ignored not in v, ignored
+    assert v["optimizeStreamingLatency"] == 0
     (fallback,) = v["fallbackPlan"]["voices"]
-    assert (fallback["voiceId"], fallback["model"]) == (s.voice_id, "eleven_multilingual_v2")
+    assert (fallback["voiceId"], fallback["model"], fallback["speed"]) == (s.voice_id, "eleven_multilingual_v2", 1.1)
     assert fallback["optimizeStreamingLatency"] == 0
     # The fallback needs the plan too, or "la 12:30" is "la 2:30" again.
     assert fallback["chunkPlan"] == v["chunkPlan"]
@@ -670,3 +669,25 @@ def test_the_number_answers_as_the_business_it_belongs_to(monkeypatch) -> None:
     out = asyncio.run(run())
     assert out == {"assistant": {"name": "Receptio — dentplus-id"}}
     assert warmed == [("dentplus-id", "voice")]
+
+
+def test_a_question_after_totul_e_clar_gets_its_filler() -> None:
+    """10 Oct: "Ăă, totul este clar. Dar am o întrebare, de fapt. Cât durează
+    și cât costă detartrajul?" got no filler — "totul este clar" reads as a
+    goodbye — and three seconds of silence. A turn that asks for something
+    is not a closing, the same rule `is_farewell` keeps."""
+    asked = "Este totul clar sau mai aveți întrebări?"
+    turn = "Ăă, totul este clar. Dar am o întrebare, de fapt. Cât durează și cât costă detartrajul?"
+    assert not llm.is_farewell(turn, asked)
+    assert llm.filler_for(turn, [], asked) in llm.FILLERS["price"]
+    # A closing with nothing asked still gets none.
+    assert llm.filler_for("Ăă, totul este clar. Mulțumesc frumos.", [], asked) is None
+
+
+def test_the_waits_are_short_enough_to_feel_like_an_answer() -> None:
+    """10 Oct: "a răspuns cam greu". One "Ăă" made him a thinker for the
+    whole call and every filler after waited 1.5s; the goodbye waited 1s
+    more. Both shortened: the filler still waits a little for a caller who
+    pauses to think, and the goodbye a moment for a continuation."""
+    assert llm.THINKING_GRACE <= 0.7
+    assert llm.GOODBYE_GRACE <= 0.6
