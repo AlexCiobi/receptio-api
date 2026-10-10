@@ -559,7 +559,7 @@ class InternalBooking:
             )
             minutes = got or minutes
 
-        staff_id = await self._staff_id(business_id, staff_id)
+        staff_id = requested = await self._staff_id(business_id, staff_id)
 
         if staff_id is None:
             staff_id = await db.fetchval(
@@ -606,7 +606,7 @@ class InternalBooking:
             # the same booking, so hand back the one that exists.
             existing = await db.fetchrow(
                 """
-                select a.id, a.starts_at, t.name as staff_name
+                select a.id, a.starts_at, a.staff_id, t.name as staff_name
                 from appointments a left join kb_staff t on t.id = a.staff_id
                 where a.business_id = $1 and a.contact_id = $2
                   and a.starts_at = $3 and a.status = 'confirmed'
@@ -622,6 +622,9 @@ class InternalBooking:
                 appointment_id=str(existing["id"]),
                 starts_at=existing["starts_at"],
                 staff_name=existing["staff_name"],
+                # Held from before, with someone else than the one asked for:
+                # nothing was booked now, and the caller must hear that.
+                existing=requested is not None and str(existing["staff_id"]) != str(requested),
             )
         except Exception as exc:
             # Anything else is our bug, not a busy calendar. Saying "just taken"

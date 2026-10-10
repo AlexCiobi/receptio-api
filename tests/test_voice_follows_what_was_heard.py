@@ -71,9 +71,11 @@ def test_a_caller_who_goes_on_after_we_spoke_is_given_more_time() -> None:
     assert llm.pauses_mid_sentence(split)
     assert not llm.pauses_mid_sentence(fluent)
     assert llm.patience_for(split, "Păi joi.") == llm.PAUSER_GRACE >= 1.5
-    # A question is finished whatever the caller's habits.
-    assert llm.patience_for(split, "Cât costă?") == 0
+    # A question too: "…cât. Costă?" — 1s — "La ce mi-ai făcut acolo
+    # rezervare?" (10 Oct). It ends a sentence, not necessarily the turn.
+    assert llm.patience_for(split, "Cât costă?") == llm.PAUSER_GRACE
     assert llm.patience_for(fluent, "Păi joi.") == 0
+    assert llm.patience_for(fluent, "Cât costă?") == 0
 
 
 class _History:

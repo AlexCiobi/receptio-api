@@ -27,6 +27,9 @@ class BookingResult(BaseModel):
     staff_name: str | None = None
     #: Human-readable reason when `ok` is False (slot taken, outside hours, ...).
     reason: str | None = None
+    #: The person already held this time, with another staff member than the
+    #: one asked for: the appointment returned is that one, nothing new.
+    existing: bool = False
 
 
 class BookingAdapter(Protocol):

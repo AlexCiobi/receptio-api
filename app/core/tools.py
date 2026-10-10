@@ -297,6 +297,19 @@ class ToolDispatcher:
             )
             if not result.ok:
                 return {"status": "unavailable", "message": result.reason}
+            if result.existing:
+                # 10 Oct: he asked for Dr. Marin at 11, already held 11 with
+                # Dr. Ionescu from an earlier call, and heard "the system
+                # booked it with Dr. Ionescu, not Dr. Marin".
+                return {
+                    "status": "already_booked",
+                    "message": (
+                        f"Clientul avea deja o programare la această oră, cu {result.staff_name}. "
+                        "Nu s-a făcut una nouă. Spune-i asta și întreabă-l dacă o păstrează."
+                    ),
+                    "appointment_id": result.appointment_id,
+                    "staff_name": result.staff_name,
+                }
             return {
                 "status": "ok",
                 "appointment_id": result.appointment_id,

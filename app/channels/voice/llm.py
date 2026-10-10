@@ -94,6 +94,8 @@ FILLERS: dict[str, tuple[str, ...]] = {
     # did. A "no" is never applauded.
     "ack_yes": ("Perfect, mulțumesc. ", "Foarte bine. ", "În regulă. "),
     "ack_no": ("Am înțeles. ", "În regulă. ", "Nicio problemă. "),
+    # A short answer that is neither: "La nouă.", "Cu doctorul Marin."
+    "ack_choice": ("În regulă. ", "Am înțeles. ", "Foarte bine. "),
 }
 
 _LOOKUP_WORDS = (
@@ -137,6 +139,15 @@ _NO = {"nu", "niciuna", "niciunul", "nimic"}
 _ACKS = _YES | _NO | {"alo"}
 #: What may sit around a yes or a no and still leave it one: "Da, e perfect."
 _ACK_GLUE = {"e", "este", "foarte", "chiar", "mulțumesc", "multumesc", "mersi"}
+#: A yes said in other words: "Îmi convine asta, îmi convine."
+_AGREE = _YES | {"convine", "potrivește", "potriveste", "excelent", "super", "minunat"}
+#: How long a short answer to a question of ours may be and still get an ack
+#: at once. "Prefer marți." and "Îmi convine asta, îmi convine." got none on
+#: 10 Oct and the caller waited 3.4–3.5s in silence for the model.
+_SHORT_ANSWER = 6
+#: Questions that open the floor rather than ask for a choice. "Bună ziua."
+#: to "Cu ce vă pot ajuta?" is not an answer to acknowledge.
+_OPEN_QUESTIONS = ("cu ce vă", "cu ce va", "cum vă pot", "cum va pot", "vă ascult", "va ascult")
 
 #: The receptionist's closing question. A bare "Nu." to it is the caller
 #: leaving, not an answer to think about — through the model it took
@@ -168,6 +179,37 @@ def in_closing(messages: list[dict[str, Any]]) -> bool:
         m.get("role") == "assistant" and any(k in _content_text(m).lower() for k in _CLOSING_ASKED)
         for m in messages
     )
+
+
+def asked_for_more(messages: list[dict[str, Any]]) -> bool:
+    """What she said last, our own fillers aside, asked for more questions.
+
+    The caller's last questions come here, and they come with pauses: on 10
+    Oct he answered "Mai aveți alte întrebări?" with "Da." — 2.4s — a
+    question — 2.3s — another, and the fillers came in twice, 0.7s into his
+    pauses ("Taci, mă"). Nothing is said before her answer to these, and the
+    answer waits `PAUSER_GRACE`.
+    """
+    for m in reversed(messages):
+        if m.get("role") == "assistant":
+            line = _content_text(m)
+            if line and not is_ours(line):
+                return any(k in line.lower() for k in _CLOSING_ASKED)
+    return False
+
+
+#: "Da." / "Da, mai am o întrebare." to "Mai aveți alte întrebări?": the
+#: question is still to come. Before 10 Oct it got "Foarte bine." at once
+#: and he was 2.4s from asking it.
+_ANNOUNCE = _YES | {
+    "am", "mai", "o", "una", "întrebare", "intrebare", "aș", "as", "avea", "vrea", "să", "sa",
+    "întreb", "intreb", "vă", "va", "e", "ceva", "încă", "inca",
+}
+
+
+def announces_question(text: str) -> bool:
+    words = set(_words(text).split())
+    return bool(words & _YES) and words <= _ANNOUNCE and "?" not in text
 
 
 def needs_anything_else(answer: str) -> bool:
@@ -235,8 +277,22 @@ _GREETING_ECHO = re.compile(r"^\s*(bună\s+(ziua|seara|dimineața)|salut(are)?|b
 _GREETING_HOLD = 24
 
 
+_GREETINGS = ("bună ziua", "buna ziua", "bună seara", "buna seara", "bună dimineața", "buna dimineata", "salutare", "salut")
+
+
 def strip_greeting_echo(text: str) -> str:
     return _GREETING_ECHO.sub("", text, count=1)
+
+
+def may_still_greet(text: str) -> bool:
+    """The opening could still turn out to be a greeting.
+
+    Only then is it held. The model's first words come alone, ~0.6s before
+    the rest (measured 10 Oct): "Marți av" waited for the second burst while
+    it could only ever be an answer.
+    """
+    h = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+    return any(g.startswith(h) or h.startswith(g) for g in _GREETINGS)
 
 
 #: Times in words. "la ora 09:00" was read so fast the caller asked for it
@@ -491,6 +547,18 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
         return None
     if any(k in asked_before.lower() for k in _NAME_ASKED) and len(words) <= 4 and not any(w in t for w in _LOOKUP_WORDS + _PRICE_WORDS):
         return _pick(BRIDGE["book_appointment"], spoken_before)
+    # A short answer to a question of ours is finished: "Prefer marți." The
+    # diary filler when it names a day or a time of day — the model may go
+    # and look — and a plain acknowledgement otherwise. Not one composed
+    # aloud: "Ăă, sincer, la 7." — 0.6s — "15." (10 Oct, 13:16).
+    closed_question = asked_before.rstrip().endswith("?") and not any(q in asked_before.lower() for q in _OPEN_QUESTIONS)
+    if closed_question and "?" not in text and len(words) <= _SHORT_ANSWER and not looks_unfinished(text) and not thinks_aloud(text):
+        if any(w in t for w in _CANCEL_WORDS):
+            return _pick(FILLERS["cancel"], spoken_before)
+        if any(w in t for w in _LOOKUP_WORDS):
+            return _pick(FILLERS["lookup"], spoken_before)
+        kind = "ack_no" if ws & _NO else "ack_yes" if ws & _AGREE else "ack_choice"
+        return _pick(FILLERS[kind], spoken_before)
     if len(words) < 3 or looks_unfinished(text):
         return None
     if any(w in t for w in _CANCEL_WORDS):
@@ -699,12 +767,13 @@ def pauses_mid_sentence(messages: list[dict[str, Any]]) -> bool:
 #: has already been talked over once on this call. His mother (10 Oct) speaks
 #: slowly with long pauses and was cut off mid-sentence; a fluent caller gets
 #: none of this wait, since the signal only appears when someone paused.
+#: Questions too: "…după aia cât. Costă?" — 1s — "La ce mi-ai făcut acolo
+#: rezervare?" (10 Oct, his last questions). A question ends a sentence, not
+#: necessarily the turn.
 PAUSER_GRACE = 1.5
 
 
 def patience_for(messages: list[dict[str, Any]], text: str) -> float:
-    if text.rstrip().endswith("?"):
-        return 0.0
     return PAUSER_GRACE if pauses_mid_sentence(messages) else 0.0
 
 
@@ -782,7 +851,12 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(farewell(), media_type="text/event-stream")
 
-    filler = filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
+    # The caller's last questions: no filler before her answer, and a moment
+    # first, in case another question is on its way.
+    more = asked_for_more(messages)
+    if more:
+        hold = max(hold, PAUSER_GRACE)
+    filler = None if more else filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
     grace = max(grace_for(text, ctx.conversation_key, asked_before), hold) if filler else 0.0
@@ -790,7 +864,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
     async def stream():
         spoken = False
         yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ""})
-        if hesitates(text):
+        if hesitates(text) or (more and announces_question(text)):
             await asyncio.sleep(HESITATION_GRACE)
         elif looks_unfinished(text):
             await asyncio.sleep(UNFINISHED_GRACE)
@@ -866,7 +940,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     answer += event["delta"]
                     held += event["delta"]
                     if opening:
-                        if len(held) < _GREETING_HOLD:
+                        if len(held) < _GREETING_HOLD and may_still_greet(held):
                             continue
                         held, opening = strip_greeting_echo(held), False
                     tail = _NUMBER_TAIL.search(held)

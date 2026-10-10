@@ -442,7 +442,7 @@ def test_a_name_after_the_name_was_asked_gets_the_booking_bridge_at_once() -> No
     """Three seconds of nothing between "Teodor Alexandru." and the bridge."""
     asked = "Îmi puteți spune numele complet, pentru cele două programări?"
     assert llm.filler_for("Teodor Alexandru.", [], asked) in llm.BRIDGE["book_appointment"]
-    assert llm.filler_for("Teodor Alexandru.", [], "Vi se potrivește?") is None
+    assert llm.filler_for("Teodor Alexandru.", [], "Vi se potrivește?") not in llm.BRIDGE["book_appointment"]
     assert llm.filler_for("Cât costă?", [], asked) is None or llm.filler_for("Cât costă?", [], asked) in llm.FILLERS["price"]
 
 
