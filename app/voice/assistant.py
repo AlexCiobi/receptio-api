@@ -7,8 +7,10 @@ forbids inside a channel. The channel calls in here; it does not do the work.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -82,6 +84,30 @@ CHUNK_PLAN = {
 }
 
 
+_CAMEL = re.compile(r"\b([A-ZĂÂÎȘȚ][a-zăâîșț]+)((?:[A-ZĂÂÎȘȚ][a-zăâîșț]+)+)\b")
+
+
+def spoken_name(name: str) -> dict[str, str]:
+    """Words of a business name the voice would read as English, respelled.
+
+    "Zice plas în loc de plus, la DentPlus" (10 Oct): a word with a capital
+    inside it reads as an English brand. "Dent plus" reads as Romanian.
+    """
+    out = {}
+    for m in _CAMEL.finditer(name):
+        rest = re.findall(r"[A-ZĂÂÎȘȚ][a-zăâîșț]+", m.group(2))
+        out[m.group(0)] = " ".join([m.group(1)] + [w.lower() for w in rest])
+    return out
+
+
+def _chunk_plan_for(kb) -> dict:
+    plan = copy.deepcopy(CHUNK_PLAN)
+    plan["formatPlan"]["replacements"] += [
+        {"type": "exact", "key": written, "value": said} for written, said in spoken_name(kb.name).items()
+    ]
+    return plan
+
+
 async def build_assistant(business_id: str) -> dict:
     """The per-call assistant, assembled from this business's own data.
 
@@ -92,6 +118,7 @@ async def build_assistant(business_id: str) -> dict:
     kb = await KnowledgeBaseRepo().get(business_id)
 
     now = datetime.now(ZoneInfo(kb.timezone))
+    chunk_plan = _chunk_plan_for(kb)
     greeting = kb.greeting or f"Bună ziua, ați sunat la {kb.name}. Cu ce vă pot ajuta?"
 
     return {
@@ -127,7 +154,12 @@ async def build_assistant(business_id: str) -> dict:
             # 470–720ms against ~200); he took that trade. Flash v2.5 was
             # rejected outright: "n-a vorbit clar, a avut un pisat de accent".
             "model": "eleven_multilingual_v2",
-            "speed": 1.15,
+            # 1.05, down from 1.15 the same day: at 1.15 she stumbled over
+            # "patruzeci și cinci de minute" like someone talking too fast.
+            # On a sentence full of numbers: 18.4 characters a second at
+            # 1.15, 16.2 at 1.05, 15.6 at 1.0; v4 Turbo, "prea lentă", read
+            # the greeting at 14.8.
+            "speed": 1.05,
             # Measured calm already at ElevenLabs' default; 0.7 was "plat"
             # on 21 Sept.
             "stability": 0.5,
@@ -144,11 +176,11 @@ async def build_assistant(business_id: str) -> dict:
                         "language": "ro",
                         "stability": 0.5,
                         # Its own plan, or Vapi's English formatters again.
-                        "chunkPlan": CHUNK_PLAN,
+                        "chunkPlan": chunk_plan,
                     }
                 ]
             },
-            "chunkPlan": CHUNK_PLAN,
+            "chunkPlan": chunk_plan,
         },
         # Azure over Deepgram for Romanian: the first real calls through
         # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as

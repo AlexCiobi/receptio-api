@@ -614,7 +614,7 @@ def test_the_voice_is_his_on_multilingual_v2_faster_and_calmer(monkeypatch) -> N
     a = _assistant_for_test(monkeypatch)
     v = a["voice"]
     assert v["voiceId"] == s.voice_id == "gbLy9ep70G3JW53cTzFC"
-    assert (v["model"], v["speed"], v["stability"]) == ("eleven_multilingual_v2", 1.15, 0.5)
+    assert (v["model"], v["speed"], v["stability"]) == ("eleven_multilingual_v2", 1.05, 0.5)
     assert v["optimizeStreamingLatency"] == 0
     (fallback,) = v["fallbackPlan"]["voices"]
     assert (fallback["voiceId"], fallback["model"], fallback["language"]) == (s.voice_id, "eleven_v4_turbo", "ro")
@@ -916,3 +916,37 @@ def test_no_thanks_to_more_questions_closes_the_call() -> None:
     # One more question is not a goodbye.
     assert not llm.is_farewell("Nu, mai am o întrebare.", asked)
     assert not llm.is_farewell("Da, mai am o întrebare.", asked)
+
+
+def test_numbers_are_not_rushed(monkeypatch) -> None:
+    """10 Oct: at 1.15 she stumbled over "patruzeci și cinci de minute" like
+    someone talking too fast. Measured on a sentence full of numbers: 18.4
+    characters a second at 1.15, 16.2 at 1.05, 15.6 at 1.0 (v4 Turbo, which
+    he found slow, read the greeting at 14.8)."""
+    a = _assistant_for_test(monkeypatch)
+    assert 1.0 < a["voice"]["speed"] <= 1.05
+
+
+def test_a_brand_written_in_camel_case_is_read_in_romanian(monkeypatch) -> None:
+    """"Zice plas în loc de plus, la DentPlus": a name written as one word
+    with a capital inside reads as English. Handed to the voice as "Dent
+    plus", the second part is a Romanian word."""
+    import asyncio
+
+    from app.models.kb import KnowledgeBase
+    from app.voice import assistant as mod
+
+    class _KB:
+        async def get(self, business_id):
+            return KnowledgeBase(business_id=business_id, name="Clinica DentPlus", greeting="Bună ziua.")
+
+    monkeypatch.setattr(settings, "vapi_secret", "test-secret")
+    monkeypatch.setattr(settings, "public_url", "https://api.example")
+    monkeypatch.setattr(mod, "KnowledgeBaseRepo", _KB)
+    a = asyncio.run(mod.build_assistant("b1"))
+    for plan in (a["voice"]["chunkPlan"], a["voice"]["fallbackPlan"]["voices"][0]["chunkPlan"]):
+        reps = plan["formatPlan"]["replacements"]
+        assert {"type": "exact", "key": "DentPlus", "value": "Dent plus"} in reps
+        assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
+    assert mod.spoken_name("SmileCare Studio") == {"SmileCare": "Smile care"}
+    assert mod.spoken_name("Clinica Dentară Sfânta Maria") == {}
