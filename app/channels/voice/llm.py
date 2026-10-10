@@ -167,6 +167,25 @@ _CLOSERS = (
     "nicio întrebare", "nicio intrebare", "nicio altă întrebare", "nicio alta intrebare", "nu mai am nimic",
     "e totul clar", "totul e clar", "totul este clar", "este totul clar", "e clar", "am înțeles totul", "am inteles totul",
 )
+#: Said by Vapi itself (hooks in assistant.py) when the caller is silent:
+#: the first after 8s, the second 10s after that. On 10 Oct he stayed silent
+#: 10–15s after "Este totul clar?" and nothing happened at all. Neither line
+#: ends the call, and neither may contain "la revedere" (an end-call phrase):
+#: on 20 Sept a silence hook hung up on him while the transcriber heard
+#: nothing. Vapi's own 30s silence timeout is the only hang-up.
+STILL_THERE = ("Mai sunteți pe fir?", "Alo, mă auziți?")
+SIGN_OFF = (
+    "Dacă mai aveți nevoie de ceva, ne puteți suna oricând. O zi frumoasă!",
+    "Vă mulțumim pentru apel. Ne puteți suna oricând. O zi bună!",
+)
+
+#: If nothing has been said this long into a turn, the receptionist says a
+#: word. "Ok. Mulțumesc frumos." waited 8.7s for the model on a real call (10
+#: Oct, 07:02), in silence; it did not happen again. A normal turn that
+#: needs no filler is answered in ~1–1.5s.
+STALL_AFTER = 2.5
+STALLS = ("Un moment, vă rog. ", "O clipă, vă rog. ")
+
 GOODBYES = (
     "Cu plăcere! O zi frumoasă și dumneavoastră. La revedere!",
     "Cu plăcere, vă așteptăm. La revedere!",
@@ -427,6 +446,9 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
     ws = set(words)
     # A yes or a no to a question of ours gets a word at once; said into
     # nothing ("Da." after "Am notat.") it gets none, as before.
+    # "Mai sunteți pe fir?" — "Da." is not an answer to be thanked for.
+    if asked_before.strip() in STILL_THERE + SIGN_OFF:
+        return None
     if asked_before.rstrip().endswith("?") and ws & (_YES | _NO) and ws <= _YES | _NO | _ACK_GLUE:
         return _pick(FILLERS["ack_no" if ws & _NO else "ack_yes"], spoken_before)
     if ws <= _ACKS:
@@ -667,6 +689,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                 await queue.put(DONE)
 
         task = asyncio.create_task(pump())
+        stall_at = asyncio.get_running_loop().time() + STALL_AFTER
         try:
             if filler:
                 # A caller who thinks aloud gets a moment first; the model
@@ -677,7 +700,18 @@ async def chat_completions(request: Request, business_id: str, token: str):
                 _remember(ctx.conversation_key, filler)
                 yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
             while True:
-                event = await queue.get()
+                if spoken:
+                    event = await queue.get()
+                else:
+                    try:
+                        wait = max(0.0, stall_at - asyncio.get_running_loop().time())
+                        event = await asyncio.wait_for(queue.get(), timeout=wait)
+                    except asyncio.TimeoutError:
+                        spoken = True
+                        phrase = _pick(STALLS, _spoken.get(ctx.conversation_key, []))
+                        _remember(ctx.conversation_key, phrase)
+                        yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
+                        continue
                 if event is DONE:
                     break
                 if isinstance(event, Exception):

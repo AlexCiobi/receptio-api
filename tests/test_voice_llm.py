@@ -777,3 +777,56 @@ def test_the_warm_up_writes_no_words_and_matches_real_turns(monkeypatch) -> None
     assert kw["model"] == settings.voice_model
     assert kw["thinking"] == {"type": "adaptive"} and kw["output_config"] == {"effort": "low"}
     assert kw["system"] and kw["tools"]
+
+
+def test_a_silent_caller_is_asked_then_signed_off_but_never_hung_up_on(monkeypatch) -> None:
+    """10 Oct: after "Este totul clar?" he stayed silent 10–15s on purpose and
+    the receptionist said nothing and did not close. Now: "Mai sunteți pe
+    fir?" after 8s of silence, a sign-off 10s after that. Neither ends the
+    call — on 20 Sept a silence hook hung up on him while the transcriber
+    heard nothing (it cannot tell a quiet caller from a deaf one); only
+    Vapi's own 30s silence timeout does."""
+    a = _assistant_for_test(monkeypatch)
+    hooks = [h for h in a["hooks"] if h["on"] == "customer.speech.timeout"]
+    assert [h["options"]["timeoutSeconds"] for h in hooks] == [8, 10]
+    ask, sign_off = hooks
+    assert ask["do"] == [{"type": "say", "exact": list(llm.STILL_THERE)}]
+    assert sign_off["do"] == [{"type": "say", "exact": list(llm.SIGN_OFF)}]
+    for h in hooks:
+        assert h["options"]["triggerMaxCount"] == 1 and h["options"]["triggerResetMode"] == "onUserSpeech"
+        assert all(action["type"] == "say" for action in h["do"]), "no endCall, ever"
+    for line in llm.SIGN_OFF + llm.STILL_THERE:
+        assert not any(p in line.lower() for p in a["endCallPhrases"]), "a sign-off that says la revedere hangs up"
+    assert a["silenceTimeoutSeconds"] >= 30
+
+
+def test_yes_to_are_you_there_gets_no_applause() -> None:
+    """"Mai sunteți pe fir?" — "Da." is not an answer to be thanked for."""
+    assert llm.filler_for("Da.", [], llm.STILL_THERE[0]) is None
+
+
+def test_a_model_that_stalls_is_covered_by_a_filler(client: TestClient, monkeypatch) -> None:
+    """10 Oct, 07:02: "Ok. Mulțumesc frumos." waited 8.7s for the model's
+    first word, in silence; not reproducible after. If nothing has been said
+    2.5s into a turn, the receptionist says a short "un moment"."""
+    import asyncio
+
+    monkeypatch.setattr(llm, "STALL_AFTER", 0.1)
+
+    class _Slow:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            await asyncio.sleep(0.4)
+            yield {"type": "text", "delta": "Cu plăcere! La revedere!"}
+            yield {"type": "done", "reply": Reply(text="Cu plăcere! La revedere!")}
+
+    client.app.state.orchestrator = _Slow()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": [{"role": "user", "content": "Ok."}], "call": {"id": "call-stall"}},
+    )
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    stall, rest = said.split("<flush />")
+    assert stall.strip() + " " in llm.STALLS, said
+    assert rest.strip() == "Cu plăcere! La revedere!"

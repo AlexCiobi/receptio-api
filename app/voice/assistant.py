@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.core.orchestrator import Orchestrator
-from app.channels.voice.llm import llm_url
+from app.channels.voice.llm import SIGN_OFF, STILL_THERE, llm_url
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext
 from app.repos import KnowledgeBaseRepo
@@ -215,6 +215,23 @@ async def build_assistant(business_id: str) -> dict:
         # caller from a deaf transcriber. 30s of true silence still ends
         # the call.
         "silenceTimeoutSeconds": 30,
+        # But silence is not ignored either. 10 Oct: he stayed silent 10–15s
+        # after "Este totul clar?" on purpose, and she neither spoke nor
+        # closed. Vapi's clock starts when she stops speaking; after 8s she
+        # asks, 10s after that she signs off. Both only speak (see STILL_THERE
+        # in llm.py for why neither may end the call), once per silence.
+        "hooks": [
+            {
+                "on": "customer.speech.timeout",
+                "options": {"timeoutSeconds": 8, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
+                "do": [{"type": "say", "exact": list(STILL_THERE)}],
+            },
+            {
+                "on": "customer.speech.timeout",
+                "options": {"timeoutSeconds": 10, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
+                "do": [{"type": "say", "exact": list(SIGN_OFF)}],
+            },
+        ],
         "maxDurationSeconds": 600,
         # Only the explicit goodbye. "O zi bună vă dorim!" from the model,
         # right after a confirmation, hung up on a caller who still had a
