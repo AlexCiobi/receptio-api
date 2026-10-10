@@ -217,9 +217,11 @@ async def build_assistant(business_id: str) -> dict:
         "silenceTimeoutSeconds": 30,
         # But silence is not ignored either. 10 Oct: he stayed silent 10–15s
         # after "Este totul clar?" on purpose, and she neither spoke nor
-        # closed. Vapi's clock starts when she stops speaking; after 8s she
-        # asks, 10s after that she signs off. Both only speak (see STILL_THERE
-        # in llm.py for why neither may end the call), once per silence.
+        # closed. Vapi's clock starts when she stops speaking, and the hooks'
+        # own lines do not restart it: at 8s and 10s the two spoke back to
+        # back on a test call. So: she asks at 8s, signs off at 18s. Both
+        # only speak (see STILL_THERE in llm.py for why neither may end the
+        # call), once per silence; the caller speaking re-arms them.
         "hooks": [
             {
                 "on": "customer.speech.timeout",
@@ -228,7 +230,7 @@ async def build_assistant(business_id: str) -> dict:
             },
             {
                 "on": "customer.speech.timeout",
-                "options": {"timeoutSeconds": 10, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
+                "options": {"timeoutSeconds": 18, "triggerMaxCount": 1, "triggerResetMode": "onUserSpeech"},
                 "do": [{"type": "say", "exact": list(SIGN_OFF)}],
             },
         ],

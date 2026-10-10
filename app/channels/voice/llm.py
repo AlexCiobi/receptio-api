@@ -168,7 +168,7 @@ _CLOSERS = (
     "e totul clar", "totul e clar", "totul este clar", "este totul clar", "e clar", "am înțeles totul", "am inteles totul",
 )
 #: Said by Vapi itself (hooks in assistant.py) when the caller is silent:
-#: the first after 8s, the second 10s after that. On 10 Oct he stayed silent
+#: the first after 8s, the second at 18s. On 10 Oct he stayed silent
 #: 10–15s after "Este totul clar?" and nothing happened at all. Neither line
 #: ends the call, and neither may contain "la revedere" (an end-call phrase):
 #: on 20 Sept a silence hook hung up on him while the transcriber heard

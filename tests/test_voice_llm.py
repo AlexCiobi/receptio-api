@@ -782,13 +782,14 @@ def test_the_warm_up_writes_no_words_and_matches_real_turns(monkeypatch) -> None
 def test_a_silent_caller_is_asked_then_signed_off_but_never_hung_up_on(monkeypatch) -> None:
     """10 Oct: after "Este totul clar?" he stayed silent 10–15s on purpose and
     the receptionist said nothing and did not close. Now: "Mai sunteți pe
-    fir?" after 8s of silence, a sign-off 10s after that. Neither ends the
+    fir?" after 8s of silence, a sign-off at 18s (the hooks' own lines do
+    not restart Vapi's clock: at 8s and 10s they came back to back). Neither ends the
     call — on 20 Sept a silence hook hung up on him while the transcriber
     heard nothing (it cannot tell a quiet caller from a deaf one); only
     Vapi's own 30s silence timeout does."""
     a = _assistant_for_test(monkeypatch)
     hooks = [h for h in a["hooks"] if h["on"] == "customer.speech.timeout"]
-    assert [h["options"]["timeoutSeconds"] for h in hooks] == [8, 10]
+    assert [h["options"]["timeoutSeconds"] for h in hooks] == [8, 18]
     ask, sign_off = hooks
     assert ask["do"] == [{"type": "say", "exact": list(llm.STILL_THERE)}]
     assert sign_off["do"] == [{"type": "say", "exact": list(llm.SIGN_OFF)}]
