@@ -55,6 +55,33 @@ def _vocabulary(kb) -> list[str]:
 ANNOUNCEMENT = "Acest apel este preluat de un asistent virtual și poate fi înregistrat. Mulțumim frumos."
 
 
+#: Vapi cuts the model's text into pieces for the voice, and by default it
+#: cuts at commas too — "Am notat," and "un moment." were synthesised as two
+#: utterances, which is why the comma had no intonation. Whole sentences
+#: only; the filler does not depend on this, it is forced out with <flush />.
+CHUNK_PLAN = {
+    "enabled": True,
+    "minCharacters": 30,
+    # Only characters from Vapi's own list are accepted here; an
+    # ellipsis in it made the whole assistant invalid, and Vapi
+    # answered the call with its English error voice.
+    "punctuationBoundaries": [".", "!", "?"],
+    # Vapi's formatters are written for English: colons become
+    # periods, "14:00" becomes "14", dates are rewritten. On a real
+    # call the model's "la 12:30" reached the caller as "la 2:30",
+    # twice. ElevenLabs reads Romanian numbers and times itself;
+    # only the markup strippers stay. Off entirely would drop those too.
+    "formatPlan": {
+        "enabled": True,
+        "formattersEnabled": ["markdown", "newline", "stripAsterisk"],
+        # The staff are stored as "Dr. Ionescu" and the voice
+        # read the abbreviation as it liked — "doctorița", on a
+        # real call. Spelled out, it is read as written.
+        "replacements": [{"type": "exact", "key": "Dr.", "value": "doctor"}],
+    },
+}
+
+
 async def build_assistant(business_id: str) -> dict:
     """The per-call assistant, assembled from this business's own data.
 
@@ -89,55 +116,41 @@ async def build_assistant(business_id: str) -> dict:
         "voice": {
             "provider": "11labs",
             "voiceId": settings.voice_id,
-            # The voice as it sounds on ElevenLabs, where Alexandru chose it:
-            # the full multilingual v2 model and ElevenLabs' own default
-            # settings. On the phone it ran on flash, then turbo, with speed
-            # 0.95 and a latency optimisation, and on 9 Oct he said it was
-            # not the voice he gave us: "grăbită, uneori foarte lent,
-            # prelungea ciudat cuvintele". Measured on that call, her pace
-            # swung from 12.6 to 22.8 characters a second between one line
-            # and the next. The fast models are where that came from: they
-            # trade prosody for speed, and the fillers (short lines, read
-            # alone) came out rushed while long answers dragged at 0.95.
-            # Multilingual v2 costs a few hundred ms more before the first
-            # sound; the filler still goes out the instant the caller stops.
-            "model": "eleven_multilingual_v2",
-            # 0 = no latency optimisation: each level above it is paid for in
-            # prosody, and the voice is what he asked for.
-            "optimizeStreamingLatency": 0,
-            # ElevenLabs' defaults for a library voice, which is how it sounds
-            # in the library. No `speed`: 0.95 and 0.9 both dragged.
+            # Eleven v4 Turbo (ElevenLabs, 28 Sept 2026): their real-time
+            # model, ~100ms to first sound, Romanian among its languages.
+            # What came before failed his ear one way or the other: flash and
+            # turbo v2.5 swung from 12.6 to 22.8 characters a second between
+            # lines ("grăbită, uneori foarte lent", 9 Oct), and multilingual
+            # v2 held its pace but took ~520ms to start, on every line.
+            "model": "eleven_v4_turbo",
+            # Romanian on every chunk, a two-word filler included: without
+            # it the model guesses the language per request, and "la un
+            # moment dat a avut altă voce" (28 Sept) is what a wrong guess
+            # sounds like. He asked for a Romanian accent, the same always.
+            "language": "ro",
+            # The only setting v4 Turbo reads through Vapi (speed, style,
+            # similarity, speaker boost and the latency optimisation are
+            # ignored by it); 0.5 is ElevenLabs' default, the voice as it
+            # sounds in the library.
             "stability": 0.5,
-            "similarityBoost": 0.75,
-            "style": 0,
-            "useSpeakerBoost": True,
-            # Vapi cuts the model's text into pieces for the voice, and by
-            # default it cuts at commas too — "Am notat," and "un moment." were
-            # synthesised as two utterances, which is why the comma had no
-            # intonation. Whole sentences only; the filler does not depend on
-            # this, it is forced out with <flush />.
-            "chunkPlan": {
-                "enabled": True,
-                "minCharacters": 30,
-                # Only characters from Vapi's own list are accepted here; an
-                # ellipsis in it made the whole assistant invalid, and Vapi
-                # answered the call with its English error voice.
-                "punctuationBoundaries": [".", "!", "?"],
-                # Vapi's formatters are written for English: colons become
-                # periods, "14:00" becomes "14", dates are rewritten. On a real
-                # call the model's "la 12:30" reached the caller as "la 2:30",
-                # twice. ElevenLabs reads Romanian numbers and times itself
-                # (that is what latency level 3 keeps on); only the markup
-                # strippers stay. Off entirely would drop those too.
-                "formatPlan": {
-                    "enabled": True,
-                    "formattersEnabled": ["markdown", "newline", "stripAsterisk"],
-                    # The staff are stored as "Dr. Ionescu" and the voice
-                    # read the abbreviation as it liked — "doctorița", on a
-                    # real call. Spelled out, it is read as written.
-                    "replacements": [{"type": "exact", "key": "Dr.", "value": "doctor"}],
-                },
+            # If v4 Turbo fails, the same voice on multilingual v2 rather
+            # than Vapi's English error voice.
+            "fallbackPlan": {
+                "voices": [
+                    {
+                        "provider": "11labs",
+                        "voiceId": settings.voice_id,
+                        "model": "eleven_multilingual_v2",
+                        "stability": 0.5,
+                        # Vapi's default latency optimisation is level 3,
+                        # paid for in prosody.
+                        "optimizeStreamingLatency": 0,
+                        # Its own plan, or Vapi's English formatters again.
+                        "chunkPlan": CHUNK_PLAN,
+                    }
+                ]
             },
+            "chunkPlan": CHUNK_PLAN,
         },
         # Azure over Deepgram for Romanian: the first real calls through
         # Deepgram nova-2 heard "detartraj" as "nervi atras" and "poimâine" as
@@ -183,9 +196,13 @@ async def build_assistant(business_id: str) -> dict:
         # too and cost about a second on every turn of two real calls. The
         # wait for the rest of a sentence lives in llm.py (UNFINISHED_GRACE),
         # where it costs only the turns that read unfinished.
-        # 0.7: "la început iar a intrat peste mine" — a longer margin after
-        # the caller's last word, at 0.2s per turn.
-        "startSpeakingPlan": {"waitSeconds": 0.7},
+        # 0.4, back from 0.7 (10 Oct): "să răspundă imediat ce termin de
+        # vorbit". The 0.7 was for "la început iar a intrat peste mine", and
+        # it sat in front of every first sound; a turn that stops mid-
+        # sentence is held on our side now (UNFINISHED_GRACE,
+        # HESITATION_GRACE in llm.py). 0.4 is what the call he liked best
+        # ran on.
+        "startSpeakingPlan": {"waitSeconds": 0.4},
         # When the caller speaks while the receptionist is talking, she stops
         # — after one clear word, so she does not finish her sentence over
         # theirs, but not for a cough (voiceSeconds).

@@ -126,9 +126,8 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
-    assert a["voice"]["model"] == "eleven_multilingual_v2", "the voice as it sounds on ElevenLabs"
+    assert a["voice"]["model"] == "eleven_v4_turbo"
     assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
-    assert a["voice"]["optimizeStreamingLatency"] == 0, "every level is paid for in prosody"
     assert "tool-calls" not in a["serverMessages"]
 
 
@@ -602,17 +601,72 @@ def test_a_thinker_is_not_made_to_wait_on_a_turn_they_finished() -> None:
     assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent2") == 0
 
 
-def test_the_voice_is_the_one_he_chose_as_it_sounds_on_elevenlabs(monkeypatch) -> None:
-    """"Grăbită, uneori foarte lent, prelungea ciudat cuvintele" (9 Oct): her
-    pace swung from 12.6 to 22.8 characters a second within one call, on
-    turbo at speed 0.95 with a latency optimisation. The voice he chose, on
-    the full model, with ElevenLabs' own defaults."""
+def test_the_voice_is_the_one_he_gave_us_in_romanian_on_v4_turbo(monkeypatch) -> None:
+    """10 Oct: the voice he picked on ElevenLabs (gbLy9ep70G3JW53cTzFC), with a
+    Romanian accent and the same pace every time. Eleven v4 Turbo, held to
+    Romanian, with only the settings v4 reads; the same voice on
+    multilingual v2 if v4 fails, rather than Vapi's English error voice."""
     from app.config import settings as s
 
     a = _assistant_for_test(monkeypatch)
     v = a["voice"]
-    assert v["voiceId"] == s.voice_id == "k1tFw6wFoibtJrwu6GTz"
-    assert v["model"] == "eleven_multilingual_v2"
-    assert v["optimizeStreamingLatency"] == 0
-    assert "speed" not in v
-    assert (v["stability"], v["similarityBoost"], v["style"], v["useSpeakerBoost"]) == (0.5, 0.75, 0, True)
+    assert v["voiceId"] == s.voice_id == "gbLy9ep70G3JW53cTzFC"
+    assert v["model"] == "eleven_v4_turbo"
+    assert v["language"] == "ro"
+    assert v["stability"] == 0.5
+    # Vapi: ignored by eleven_v4_turbo. Sent, they would only mislead.
+    for ignored in ("speed", "style", "similarityBoost", "useSpeakerBoost", "optimizeStreamingLatency"):
+        assert ignored not in v, ignored
+    (fallback,) = v["fallbackPlan"]["voices"]
+    assert (fallback["voiceId"], fallback["model"]) == (s.voice_id, "eleven_multilingual_v2")
+    assert fallback["optimizeStreamingLatency"] == 0
+    # The fallback needs the plan too, or "la 12:30" is "la 2:30" again.
+    assert fallback["chunkPlan"] == v["chunkPlan"]
+
+
+def test_the_receptionist_starts_speaking_after_0_4s_not_0_7(monkeypatch) -> None:
+    """"Să răspundă imediat ce termin de vorbit" (10 Oct). 0.7s of Vapi's wait
+    sat in front of every first sound; 0.4 is what the call he liked best ran
+    on, and a breath mid-sentence is held on our side (UNFINISHED_GRACE)."""
+    a = _assistant_for_test(monkeypatch)
+    assert a["startSpeakingPlan"]["waitSeconds"] == 0.4
+
+
+def test_the_number_answers_as_the_business_it_belongs_to(monkeypatch) -> None:
+    """10 Oct: the keypad menu is gone. +1 219 285 7454 belongs to DentPlus
+    again, and the call gets DentPlus's own receptionist, warmed up while the
+    greeting plays."""
+    import asyncio
+
+    from app.channels.voice import router as voice_router
+    from app.voice import assistant as mod
+
+    class _Businesses:
+        async def by_voice_number(self, number):
+            assert number == "+12192857454"
+            return {"id": "dentplus-id", "slug": "dentplus"}
+
+    class _Repos:
+        businesses = _Businesses()
+
+    warmed = []
+
+    class _Orchestrator:
+        async def warm(self, business_id, channel):
+            warmed.append((business_id, channel))
+
+    async def _build(business_id):
+        return {"name": f"Receptio — {business_id}"}
+
+    monkeypatch.setattr(mod, "build_assistant", _build)
+
+    async def run():
+        out = await voice_router._assistant_request(
+            {"call": {"phoneNumber": {"number": "+12192857454"}}}, _Repos(), _Orchestrator()
+        )
+        await asyncio.sleep(0)
+        return out
+
+    out = asyncio.run(run())
+    assert out == {"assistant": {"name": "Receptio — dentplus-id"}}
+    assert warmed == [("dentplus-id", "voice")]

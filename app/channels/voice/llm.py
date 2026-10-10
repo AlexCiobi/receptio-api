@@ -592,36 +592,6 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
         return StreamingResponse(empty(), media_type="text/event-stream")
 
-    # The demo line: until a trade is chosen the menu answers, without the
-    # model; after, the turn is the chosen sandbox's, on the usual path.
-    from app.voice import demo_line
-
-    demo = await demo_line.is_hub(business_id)
-    if demo:
-        where = demo_line.route(messages)
-        # "La revedere" before any choice is still a goodbye, below.
-        leaving = where.kind == "reprompt" and is_farewell(text, _last_assistant_text(messages))
-        if where.kind != "chat" and not leaving:
-            if where.kind == "intro":
-                said = await demo_line.intro(where.key)
-                demo_line.open_sandbox(ctx.conversation_key, where.key, ctx.contact_phone, said,
-                                       orchestrator.deps.conversations)
-            elif where.kind == "menu":
-                said = demo_line.menu_text()
-            else:
-                said = demo_line.REPROMPT
-
-            async def menu():
-                yield _chunk(chunk_id, model_name, {"role": "assistant", "content": said})
-                yield _chunk(chunk_id, model_name, {}, "stop")
-                yield "data: [DONE]\n\n"
-
-            return StreamingResponse(menu(), media_type="text/event-stream")
-
-    if demo and where.kind == "chat":
-        chosen = await demo_line.sandbox_for(ctx.conversation_key, where.key, ctx.contact_phone)
-        ctx = ctx.model_copy(update={"business_id": chosen})
-
     if wants_time(text):
         ack = random.choice(THINKING_ACKS)
 
@@ -636,7 +606,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
     asked_before = _last_assistant_text(messages)
 
     if is_farewell(text, asked_before):
-        goodbye = random.choice(demo_line.GOODBYES) if demo else closing_goodbye(text)
+        goodbye = closing_goodbye(text)
 
         async def farewell():
             await asyncio.sleep(GOODBYE_GRACE)

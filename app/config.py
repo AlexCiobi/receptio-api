@@ -27,12 +27,15 @@ class Settings(BaseSettings):
     #: with the pause detector and the database on top. A caller notices every
     #: one of those seconds; the difference in answer quality on "cât costă o
     #: consultație" they do not.
-    voice_model: str = "claude-sonnet-5"
-    #: ElevenLabs voice. Chosen by Alexandru on 2026-09-20 from the voice
-    #: library: a warm female voice recorded in Romanian. Before it, the
-    #: default was Rachel (21m00Tcm4TlvDq8ikWAM), an English voice reading
-    #: Romanian text. Synthesised on Vapi's own ElevenLabs key.
-    voice_id: str = "k1tFw6wFoibtJrwu6GTz"
+    #: Sonnet 5.5 since 2026-10-10: measured on DentPlus's own prompt and
+    #: tools, its first word came at 0.64–0.78s against Sonnet 5's 0.76–0.86
+    #: (Opus 5.5 ~1.0s), and it is the newer model.
+    voice_model: str = "claude-sonnet-5-5"
+    #: ElevenLabs voice, from the voice library, given by Alexandru on
+    #: 2026-10-10. Before it, k1tFw6wFoibtJrwu6GTz (2026-09-20), which he
+    #: came to dislike on every model tried; before that Rachel, an English
+    #: voice reading Romanian. Synthesised on Vapi's own ElevenLabs key.
+    voice_id: str = "gbLy9ep70G3JW53cTzFC"
 
     # --- messaging fallbacks ---
     twilio_sid: str = ""

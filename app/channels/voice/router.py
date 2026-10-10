@@ -98,13 +98,7 @@ async def _assistant_request(
             "error": "Numărul nu este configurat.",
         }
 
-    from app.voice import demo_line
     from app.voice.assistant import build_assistant
-
-    if business["slug"] == demo_line.HUB_SLUG:
-        # The demo line: a menu first, the receptionist after a key press.
-        # Nothing to warm; the business is not chosen yet.
-        return {"assistant": await demo_line.build_demo_assistant(str(business["id"]))}
 
     assistant = await build_assistant(str(business["id"]))
     # While the greeting is being spoken, pay the first turn's fixed costs.
