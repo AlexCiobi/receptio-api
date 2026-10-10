@@ -75,7 +75,7 @@ def _turn(*pairs):
 
 def test_a_short_answer_to_her_question_is_acknowledged_at_once() -> None:
     asked = "Luni avem liber la nouă și jumătate sau la unsprezece. Vă convine una dintre ore sau preferați marți?"
-    assert llm.filler_for("Prefer marți.", [], asked) in llm.FILLERS["lookup"]
+    assert llm.filler_for("Prefer marți.", [], asked) in llm.FILLERS["ack_choice"]
     asked = "Este vorba de consultație, marți, ora unsprezece. Vă convine astfel?"
     assert llm.filler_for("Îmi convine asta, îmi convine.", [], asked) in llm.FILLERS["ack_yes"]
     asked = "Ce oră vă convine?"
@@ -96,6 +96,26 @@ def test_what_is_not_a_short_answer_gets_no_ack() -> None:
     # "Bună ziua." to the greeting: the caller has not started yet.
     greeting = "Bună ziua, ați sunat la Clinica DentPlus. Cu ce vă pot ajuta?"
     assert llm.filler_for("Bună ziua.", [], greeting) is None
+
+
+class _LooksUp:
+    deps = type("D", (), {"conversations": _NoStore()})()
+
+    async def respond_stream(self, ctx, text):
+        yield {"type": "tool", "name": "find_available_slots"}
+        yield {"type": "text", "delta": "Joi avem liber la ora nouă."}
+        yield {"type": "done", "reply": Reply(text="")}
+
+
+def test_the_diary_bridge_still_follows_an_acknowledgement(client: TestClient) -> None:
+    """"Prefer joi." — "În regulă." — the model goes to the diary — "Un
+    moment, verific agenda." — rather than three seconds of nothing."""
+    client.app.state.orchestrator = _LooksUp()
+    said = _said(client, _turn(("assistant", "Vă convine luni sau preferați altă zi?"), ("user", "Prefer joi.")), "call-ack-bridge")
+    ack, bridge, answer = [p.strip() for p in said.split("<flush />")]
+    assert ack + " " in llm.FILLERS["ack_choice"], said
+    assert bridge + " " in llm.BRIDGE["find_available_slots"], said
+    assert answer == "Joi avem liber la ora nouă."
 
 
 # --- after "Mai aveți alte întrebări?" -----------------------------------

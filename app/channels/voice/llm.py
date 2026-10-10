@@ -547,16 +547,14 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
         return None
     if any(k in asked_before.lower() for k in _NAME_ASKED) and len(words) <= 4 and not any(w in t for w in _LOOKUP_WORDS + _PRICE_WORDS):
         return _pick(BRIDGE["book_appointment"], spoken_before)
-    # A short answer to a question of ours is finished: "Prefer marți." The
-    # diary filler when it names a day or a time of day — the model may go
-    # and look — and a plain acknowledgement otherwise. Not one composed
-    # aloud: "Ăă, sincer, la 7." — 0.6s — "15." (10 Oct, 13:16).
+    # A short answer to a question of ours is finished: "Prefer marți." It
+    # gets an acknowledgement; if the model then goes to the diary, the
+    # bridge follows it. Not "Vă rog să-mi acordați un moment, verific…":
+    # the model knew Tuesday's hours already and the answer waited behind
+    # it. Not one composed aloud: "Ăă, sincer, la 7." — 0.6s — "15." (10
+    # Oct, 13:16).
     closed_question = asked_before.rstrip().endswith("?") and not any(q in asked_before.lower() for q in _OPEN_QUESTIONS)
     if closed_question and "?" not in text and len(words) <= _SHORT_ANSWER and not looks_unfinished(text) and not thinks_aloud(text):
-        if any(w in t for w in _CANCEL_WORDS):
-            return _pick(FILLERS["cancel"], spoken_before)
-        if any(w in t for w in _LOOKUP_WORDS):
-            return _pick(FILLERS["lookup"], spoken_before)
         kind = "ack_no" if ws & _NO else "ack_yes" if ws & _AGREE else "ack_choice"
         return _pick(FILLERS[kind], spoken_before)
     if len(words) < 3 or looks_unfinished(text):
@@ -574,6 +572,9 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
     else:
         return None
     return _pick(FILLERS[kind], spoken_before)
+
+
+_ACKS_SAID = frozenset(FILLERS["ack_yes"] + FILLERS["ack_no"] + FILLERS["ack_choice"])
 
 
 def _head(phrase: str) -> str:
@@ -906,6 +907,9 @@ async def chat_completions(request: Request, business_id: str, token: str):
             if wait > 0:
                 await asyncio.sleep(wait)
 
+        # A bridge may still follow an acknowledgement: "În regulă." — the
+        # model goes to the diary — "Un moment, verific agenda."
+        may_bridge = not filler or filler in _ACKS_SAID
         try:
             if filler:
                 # A caller who thinks aloud gets a moment first; the model
@@ -924,6 +928,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                         event = await asyncio.wait_for(queue.get(), timeout=wait)
                     except asyncio.TimeoutError:
                         spoken = voiced = True
+                        may_bridge = False
                         phrase = _pick(STALLS, _spoken.get(ctx.conversation_key, []))
                         _remember(ctx.conversation_key, phrase)
                         yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
@@ -937,6 +942,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     break
                 if event["type"] == "text":
                     spoken = True
+                    if event["delta"].strip():
+                        may_bridge = False
                     answer += event["delta"]
                     held += event["delta"]
                     if opening:
@@ -950,13 +957,14 @@ async def chat_completions(request: Request, business_id: str, token: str):
                             await until_speak()
                             voiced = True
                         yield _chunk(chunk_id, model_name, {"content": speak_numbers(ready)})
-                elif event["type"] == "tool" and not spoken:
-                    # No filler went out (a short ack, say) and the model went
-                    # to the diary anyway: say so rather than go quiet.
+                elif event["type"] == "tool" and may_bridge:
+                    # Nothing but an ack went out and the model went to the
+                    # diary: say so rather than go quiet.
                     bridge = BRIDGE.get(event["name"])
                     if bridge:
                         await until_speak()
                         spoken = voiced = True
+                        may_bridge = False
                         phrase = _pick(bridge, _spoken.get(ctx.conversation_key, []))
                         _remember(ctx.conversation_key, phrase)
                         yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
