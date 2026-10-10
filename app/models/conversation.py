@@ -32,6 +32,12 @@ class ChannelContext(BaseModel):
     contact_name: str | None = None
     contact_phone: str | None = None
 
+    #: What the customer actually said, as the channel heard it, oldest first
+    #: (on the phone: Vapi's final transcripts). When set, stored turns whose
+    #: words are not among them were never heard and are left out of what the
+    #: model reads. None: the stored history is the conversation.
+    heard: list[str] | None = None
+
 
 class Reply(BaseModel):
     """What the orchestrator hands back. Channels render this; they never decide it."""

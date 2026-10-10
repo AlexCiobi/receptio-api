@@ -53,6 +53,14 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # "doamna Dr. Marin" on a real call — the data has no gender.
         "Spune „doctor Ionescu”, nu „Dr. Ionescu” și nu „doamna”/„domnul doctor”: "
         "nu presupune genul unui coleg dacă datele afacerii nu-l spun. "
+        # His mother's call (10 Oct): "Pentru ce serviciu doriți programarea?"
+        # three times, and she gave up. A caller who wants "o programare" for
+        # Thursday after two has said enough to be offered times.
+        "Nu pune aceeași întrebare de două ori la rând. Dacă clientul vrea o "
+        "programare și nu spune pentru ce, nu insista: propune o consultație și "
+        "spune-i direct primele ore libere care se potrivesc cu ce a cerut. Dacă un "
+        "răspuns nu se potrivește cu întrebarea, nu spune doar „nu am înțeles”: "
+        "spune ce ai înțeles și întreabă scurt doar ce lipsește. "
         # After a confirmation the model said "O zi bună vă dorim!" and the call
         # ended, while the caller still had a question.
         "După ce confirmi o programare, întreabă dacă totul e clar sau dacă mai "

@@ -831,3 +831,40 @@ def test_a_model_that_stalls_is_covered_by_a_filler(client: TestClient, monkeypa
     stall, rest = said.split("<flush />")
     assert stall.strip() + " " in llm.STALLS, said
     assert rest.strip() == "Cu plăcere! La revedere!"
+
+
+def test_a_caller_who_paused_gets_the_whole_sentence_heard_and_a_moment(client: TestClient, monkeypatch) -> None:
+    """His mother's call, 10 Oct: the model gets both pieces of her sentence,
+    and nothing is said until the patience wait has passed."""
+    import time
+
+    monkeypatch.setattr(llm, "PAUSER_GRACE", 0.4)
+    got = {}
+
+    class _Echo:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            got["text"], got["heard"] = text, ctx.heard
+            yield {"type": "text", "delta": "Joi avem liber la ora trei. Vă convine?"}
+            yield {"type": "done", "reply": Reply(text="")}
+
+    client.app.state.orchestrator = _Echo()
+    messages = [
+        {"role": "system", "content": "x"},
+        {"role": "assistant", "content": "Bună ziua, ați sunat la Clinica DentPlus. Cu ce vă pot ajuta?"},
+        {"role": "user", "content": "Aș vrea și eu o programare, vineri. Sau. Joi."},
+        {"role": "assistant", "content": "Un moment, vă rog."},
+        {"role": "user", "content": "Și să fie după ora 2."},
+    ]
+    t0 = time.monotonic()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": messages, "call": {"id": "call-mother"}},
+    )
+    elapsed = time.monotonic() - t0
+    assert got["text"] == "Aș vrea și eu o programare, vineri. Sau. Joi. Și să fie după ora 2."
+    assert got["heard"] == ["Aș vrea și eu o programare, vineri. Sau. Joi.", "Și să fie după ora 2."]
+    assert elapsed >= 0.4, elapsed
+    said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
+    assert "Joi avem liber" in said

@@ -583,6 +583,103 @@ def _last_user_text(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _content_text(m: dict[str, Any]) -> str:
+    content = m.get("content")
+    if isinstance(content, list):
+        content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return (content or "").strip()
+
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s-]", " ", text.lower()).split())
+
+
+#: Everything the receptionist says that is not the model's: fillers, bridges,
+#: the stall line, the thinking ack, and what Vapi's silence hooks say.
+_OURS = sorted(
+    {_words(p) for p in (*sum(FILLERS.values(), ()), *sum(BRIDGE.values(), ()), *STALLS, *THINKING_ACKS, *STILL_THERE, *SIGN_OFF)},
+    key=len,
+    reverse=True,
+)
+
+
+def is_ours(line: str) -> bool:
+    """A line made only of our own phrases, possibly cut off mid-word.
+
+    Such a line on Vapi's transcript between two of the caller's means the
+    caller went on while the receptionist was saying "un moment": one turn,
+    split by a pause, not two.
+    """
+    rest = _words(line)
+    while rest:
+        head = next((p for p in _OURS if rest == p or rest.startswith(p + " ")), None)
+        if head:
+            rest = rest[len(head):].strip()
+            continue
+        # cut off mid-phrase, mid-word even: "vă rog să-mi acordați un"
+        return any(p.startswith(rest) for p in _OURS)
+    return True
+
+
+def caller_turn(messages: list[dict[str, Any]]) -> str:
+    """What the caller said since the receptionist last said something real.
+
+    "Aș vrea și eu o programare, săptămâna viitoare, vineri. Sau. Joi." —
+    pause, "Un moment, vă rog." — "Și să fie după ora 2." (10 Oct, a caller
+    who speaks slowly). Only the last piece reached the model, which never
+    learned she wanted an appointment. The pieces are put back together.
+    """
+    parts: list[str] = []
+    for m in reversed(messages):
+        role = m.get("role")
+        if role == "user":
+            text = _content_text(m)
+            if text:
+                parts.append(text)
+        elif role == "assistant":
+            if parts and not is_ours(_content_text(m)):
+                break
+        else:
+            break
+    return " ".join(reversed(parts))
+
+
+def heard(messages: list[dict[str, Any]]) -> list[str]:
+    """Every transcript of the caller's on this call, oldest first."""
+    return [t for m in messages if m.get("role") == "user" and (t := _content_text(m))]
+
+
+def pauses_mid_sentence(messages: list[dict[str, Any]]) -> bool:
+    """The caller went on after the receptionist had started to speak.
+
+    Two of the caller's lines with nothing but our own phrases between them:
+    they paused, the transcriber took it for the end, and they were not done.
+    """
+    previous_user, only_ours_since = False, True
+    for m in messages:
+        role = m.get("role")
+        if role == "user":
+            if previous_user and only_ours_since:
+                return True
+            previous_user, only_ours_since = True, True
+        elif role == "assistant" and previous_user and not is_ours(_content_text(m)):
+            only_ours_since = False
+    return False
+
+
+#: How long the receptionist waits before her first sound, for a caller who
+#: has already been talked over once on this call. His mother (10 Oct) speaks
+#: slowly with long pauses and was cut off mid-sentence; a fluent caller gets
+#: none of this wait, since the signal only appears when someone paused.
+PAUSER_GRACE = 1.5
+
+
+def patience_for(messages: list[dict[str, Any]], text: str) -> float:
+    if text.rstrip().endswith("?"):
+        return 0.0
+    return PAUSER_GRACE if pauses_mid_sentence(messages) else 0.0
+
+
 def _chunk(chunk_id: str, model: str, delta: dict[str, Any], finish: str | None = None) -> str:
     payload = {
         "id": chunk_id,
@@ -601,7 +698,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
 
     body = await request.json()
     messages = body.get("messages") or []
-    text = _last_user_text(messages)
+    text = caller_turn(messages) or _last_user_text(messages)
     call = body.get("call") or {}
     customer = call.get("customer") or body.get("customer") or {}
 
@@ -612,8 +709,11 @@ async def chat_completions(request: Request, business_id: str, token: str):
         # ours is the record, keyed by the call, and it is what the model sees.
         conversation_key=call.get("id") or f"vapi:{hashlib.sha1(json.dumps(messages[:2]).encode()).hexdigest()[:16]}",
         contact_phone=customer.get("number"),
+        heard=heard(messages),
     )
     orchestrator: Orchestrator = request.app.state.orchestrator
+    # Before her first sound, for a caller who pauses mid-sentence.
+    hold = patience_for(messages, text)
     model_name = body.get("model") or "recepta-voice"
     chunk_id = f"chatcmpl-{ctx.conversation_key[-12:]}"
 
@@ -629,7 +729,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         ack = random.choice(THINKING_ACKS)
 
         async def wait():
-            await asyncio.sleep(GOODBYE_GRACE)
+            await asyncio.sleep(max(GOODBYE_GRACE, hold))
             yield _chunk(chunk_id, model_name, {"role": "assistant", "content": ack})
             yield _chunk(chunk_id, model_name, {}, "stop")
             yield "data: [DONE]\n\n"
@@ -642,7 +742,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         goodbye = closing_goodbye(text)
 
         async def farewell():
-            await asyncio.sleep(GOODBYE_GRACE)
+            await asyncio.sleep(max(GOODBYE_GRACE, hold))
             yield _chunk(chunk_id, model_name, {"role": "assistant", "content": goodbye})
             yield _chunk(chunk_id, model_name, {}, "stop")
             yield "data: [DONE]\n\n"
@@ -656,7 +756,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
     filler = filler_for(text, _spoken.get(ctx.conversation_key, []), asked_before)
     await _record_greeting(orchestrator.deps.conversations, ctx, messages)
 
-    grace = grace_for(text, ctx.conversation_key, asked_before) if filler else 0.0
+    grace = max(grace_for(text, ctx.conversation_key, asked_before), hold) if filler else 0.0
 
     async def stream():
         spoken = False
@@ -689,14 +789,26 @@ async def chat_completions(request: Request, business_id: str, token: str):
                 await queue.put(DONE)
 
         task = asyncio.create_task(pump())
-        stall_at = asyncio.get_running_loop().time() + STALL_AFTER
+        loop = asyncio.get_running_loop()
+        stall_at = loop.time() + STALL_AFTER
+        # Nothing at all is said before this, for a caller who pauses mid-
+        # sentence: if they go on, Vapi cancels the request and they were not
+        # talked over.
+        speak_at = loop.time() + hold
+        voiced = False
+
+        async def until_speak() -> None:
+            wait = speak_at - loop.time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+
         try:
             if filler:
                 # A caller who thinks aloud gets a moment first; the model
                 # is already running, so only her first sound moves.
                 if grace:
                     await asyncio.sleep(grace)
-                spoken = True
+                spoken = voiced = True
                 _remember(ctx.conversation_key, filler)
                 yield _chunk(chunk_id, model_name, {"content": filler + FLUSH})
             while True:
@@ -707,7 +819,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
                         wait = max(0.0, stall_at - asyncio.get_running_loop().time())
                         event = await asyncio.wait_for(queue.get(), timeout=wait)
                     except asyncio.TimeoutError:
-                        spoken = True
+                        spoken = voiced = True
                         phrase = _pick(STALLS, _spoken.get(ctx.conversation_key, []))
                         _remember(ctx.conversation_key, phrase)
                         yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
@@ -728,13 +840,17 @@ async def chat_completions(request: Request, business_id: str, token: str):
                     tail = _NUMBER_TAIL.search(held)
                     ready, held = (held[: tail.start()], held[tail.start():]) if tail else (held, "")
                     if ready:
+                        if not voiced:
+                            await until_speak()
+                            voiced = True
                         yield _chunk(chunk_id, model_name, {"content": speak_numbers(ready)})
                 elif event["type"] == "tool" and not spoken:
                     # No filler went out (a short ack, say) and the model went
                     # to the diary anyway: say so rather than go quiet.
                     bridge = BRIDGE.get(event["name"])
                     if bridge:
-                        spoken = True
+                        await until_speak()
+                        spoken = voiced = True
                         phrase = _pick(bridge, _spoken.get(ctx.conversation_key, []))
                         _remember(ctx.conversation_key, phrase)
                         yield _chunk(chunk_id, model_name, {"content": phrase + FLUSH})
@@ -742,6 +858,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
             if not task.done():
                 task.cancel()
         if held:
+            if not voiced:
+                await until_speak()
             yield _chunk(chunk_id, model_name, {"content": speak_numbers(strip_greeting_echo(held) if opening else held)})
         yield _chunk(chunk_id, model_name, {}, "stop")
         yield "data: [DONE]\n\n"

@@ -68,6 +68,8 @@ class Orchestrator:
         kb, history = await asyncio.gather(
             self._deps.kb.get(ctx.business_id), store.history(ctx)
         )
+        if ctx.heard is not None:
+            history = _only_heard(history, ctx.heard)
         history = [*history, {"role": "user", "content": user_text}]
         pending: list[tuple[str, Any, str | None]] = [("user", user_text, None)]
 
@@ -240,6 +242,47 @@ class Orchestrator:
             getattr(usage, "cache_read_input_tokens", None),
             getattr(usage, "cache_creation_input_tokens", None),
         )
+
+
+def _only_heard(history: list[dict[str, Any]], heard: list[str]) -> list[dict[str, Any]]:
+    """The stored turns the customer actually took part in.
+
+    On the phone a turn can be answered before the caller has finished: Vapi
+    asks at every pause, the model answers "Da. Poftim?" in a second, the
+    caller goes on, and nobody hears that answer. It was stored all the same,
+    and on a real call (10 Oct) the model then believed it had listed the
+    services and asked "Pentru ce serviciu?" three times. A turn stays if its
+    words are one of the caller's transcripts, or several in a row (a turn
+    split by a pause and put back together); or if it ran a tool, because a
+    booking is real whether or not the answer was heard.
+    """
+    said = [" ".join(h.split()) for h in heard if h and h.strip()]
+    spans = set()
+    for i in range(len(said)):
+        joined = ""
+        for j in range(i, len(said)):
+            joined = f"{joined} {said[j]}".strip()
+            spans.add(joined)
+
+    out: list[dict[str, Any]] = []
+    group: list[dict[str, Any]] = []
+    keep = True
+
+    def close() -> None:
+        ran_tool = any(
+            isinstance(m["content"], list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in m["content"])
+            for m in group
+        )
+        if keep or ran_tool:
+            out.extend(group)
+
+    for m in history:
+        if m["role"] == "user" and isinstance(m["content"], str):
+            close()
+            group, keep = [], " ".join(m["content"].split()) in spans
+        group.append(m)
+    close()
+    return out
 
 
 def _extract_text(response: Any) -> str:
