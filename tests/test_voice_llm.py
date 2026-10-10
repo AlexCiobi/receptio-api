@@ -868,3 +868,51 @@ def test_a_caller_who_paused_gets_the_whole_sentence_heard_and_a_moment(client: 
     assert elapsed >= 0.4, elapsed
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
     assert "Joi avem liber" in said
+
+
+def test_once_closing_every_answer_asks_for_more_questions(client: TestClient) -> None:
+    """10 Oct: after "Este totul clar sau mai aveți întrebări?" he asked the
+    price, got it, and then there was silence: the answer ended on a full
+    stop. Once the receptionist has asked that, every answer of hers that
+    does not end on a question gets "Mai aveți alte întrebări?" — so the
+    caller says "nu, mulțumesc" and the call can close."""
+
+    def said_for(answer: str, asked: str) -> str:
+        class _A:
+            deps = type("D", (), {"conversations": _NoStore()})()
+
+            async def respond_stream(self, ctx, text):
+                yield {"type": "text", "delta": answer}
+                yield {"type": "done", "reply": Reply(text=answer)}
+
+        client.app.state.orchestrator = _A()
+        messages = [
+            {"role": "system", "content": "x"},
+            {"role": "assistant", "content": asked},
+            {"role": "user", "content": "Da, am o întrebare. Cât durează detartrajul?"},
+        ]
+        r = client.post(
+            llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+            json={"messages": messages, "call": {"id": f"call-close-{abs(hash(answer + asked))}"}},
+        )
+        return "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1]).split("<flush />")[-1].strip()
+
+    closing = "Programarea este confirmată. Este totul clar sau mai aveți întrebări?"
+    said = said_for("Detartrajul durează patruzeci și cinci de minute.", closing)
+    assert said.endswith(llm.ANYTHING_ELSE_QUESTIONS), said
+    # She asked something herself: nothing added.
+    said = said_for("Durează patruzeci și cinci de minute. Doriți să mutăm programarea?", closing)
+    assert said.endswith("Doriți să mutăm programarea?"), said
+    # Before the closing question, answers are left alone.
+    said = said_for("Detartrajul durează patruzeci și cinci de minute.", "Bună ziua, cu ce vă pot ajuta?")
+    assert said == "Detartrajul durează patruzeci și cinci de minute.", said
+
+
+def test_no_thanks_to_more_questions_closes_the_call() -> None:
+    asked = llm.ANYTHING_ELSE_QUESTIONS
+    assert llm.is_farewell("Nu, nu mai am, mulțumesc frumos.", asked)
+    assert llm.is_farewell("Nu, mulțumesc.", asked)
+    assert "La revedere" in llm.closing_goodbye("Nu, nu mai am, mulțumesc frumos.")
+    # One more question is not a goodbye.
+    assert not llm.is_farewell("Nu, mai am o întrebare.", asked)
+    assert not llm.is_farewell("Da, mai am o întrebare.", asked)

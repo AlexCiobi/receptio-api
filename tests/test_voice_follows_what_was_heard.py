@@ -140,3 +140,5 @@ def test_the_voice_prompt_does_not_ask_the_same_question_again() -> None:
     voice = _CHANNEL_STYLE[Channel.VOICE]
     assert "aceeași întrebare" in voice
     assert "consultație" in voice
+    # After the closing question, every answer asks again (10 Oct).
+    assert "Mai aveți alte întrebări?" in voice

@@ -145,8 +145,36 @@ _ANYTHING_ELSE = (
     "altceva", "alte întrebări", "alte intrebari", "vă mai pot ajuta", "va mai pot ajuta",
     "mai aveți", "mai aveti", "mai doriți", "mai doriti",
 )
-#: What a "no, that is all" may be made of, besides the no itself.
-_NO_THANKS = _NO | {"mulțumesc", "multumesc", "mersi", "atât", "atat", "e", "asta", "tot", "bine", "ok", "frumos", "mult"}
+#: What a "no, that is all" may be made of, besides the no itself. "Nu, nu
+#: mai am, mulțumesc frumos." is a goodbye; "Nu, mai am o întrebare." is not
+#: ("o" and "întrebare" are not in here).
+_NO_THANKS = _NO | {
+    "mulțumesc", "multumesc", "mersi", "atât", "atat", "e", "asta", "tot", "bine", "ok", "frumos", "mult",
+    "mai", "am", "nimic", "nicio", "întrebări", "intrebari", "altceva",
+}
+
+#: Once the receptionist has asked whether there is anything else, every
+#: answer of hers that does not end on a question ends on this one. 10 Oct:
+#: after "Este totul clar sau mai aveți întrebări?" he asked the price, got
+#: it, and the line went silent. With the question, the caller says "nu,
+#: mulțumesc" and the call closes on a goodbye.
+ANYTHING_ELSE_QUESTIONS = "Mai aveți alte întrebări?"
+_CLOSING_ASKED = ("întrebări", "intrebari", "altceva", "vă mai pot ajuta", "va mai pot ajuta")
+
+
+def in_closing(messages: list[dict[str, Any]]) -> bool:
+    """The receptionist has already asked whether there is anything else."""
+    return any(
+        m.get("role") == "assistant" and any(k in _content_text(m).lower() for k in _CLOSING_ASKED)
+        for m in messages
+    )
+
+
+def needs_anything_else(answer: str) -> bool:
+    low = answer.lower()
+    return bool(answer.strip()) and not answer.rstrip().endswith("?") and "la revedere" not in low and not any(
+        k in low for k in _CLOSING_ASKED
+    )
 
 
 #: An explicit farewell. "Mulțumesc" alone is not one — a caller who thanks
@@ -714,6 +742,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
     orchestrator: Orchestrator = request.app.state.orchestrator
     # Before her first sound, for a caller who pauses mid-sentence.
     hold = patience_for(messages, text)
+    closing = in_closing(messages)
     model_name = body.get("model") or "recepta-voice"
     chunk_id = f"chatcmpl-{ctx.conversation_key[-12:]}"
 
@@ -796,6 +825,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         # talked over.
         speak_at = loop.time() + hold
         voiced = False
+        answer, failed = "", False
 
         async def until_speak() -> None:
             wait = speak_at - loop.time()
@@ -827,11 +857,13 @@ async def chat_completions(request: Request, business_id: str, token: str):
                 if event is DONE:
                     break
                 if isinstance(event, Exception):
+                    failed = True
                     logger.error("voice llm turn failed (business=%s call=%s): %r", business_id, ctx.conversation_key, event)
                     yield _chunk(chunk_id, model_name, {"content": "Îmi pare rău, am o problemă tehnică. Vă rog să reveniți."})
                     break
                 if event["type"] == "text":
                     spoken = True
+                    answer += event["delta"]
                     held += event["delta"]
                     if opening:
                         if len(held) < _GREETING_HOLD:
@@ -861,6 +893,8 @@ async def chat_completions(request: Request, business_id: str, token: str):
             if not voiced:
                 await until_speak()
             yield _chunk(chunk_id, model_name, {"content": speak_numbers(strip_greeting_echo(held) if opening else held)})
+        if closing and not failed and needs_anything_else(answer):
+            yield _chunk(chunk_id, model_name, {"content": " " + ANYTHING_ELSE_QUESTIONS})
         yield _chunk(chunk_id, model_name, {}, "stop")
         yield "data: [DONE]\n\n"
 

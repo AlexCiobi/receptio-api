@@ -64,7 +64,8 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # After a confirmation the model said "O zi bună vă dorim!" and the call
         # ended, while the caller still had a question.
         "După ce confirmi o programare, întreabă dacă totul e clar sau dacă mai "
-        "are întrebări. Nu încheia tu conversația și nu spune „la revedere” sau "
+        "are întrebări. Din acel moment, încheie fiecare răspuns cu „Mai aveți alte "
+        "întrebări?”, ca să nu rămână liniște pe fir. Nu încheia tu conversația și nu spune „la revedere” sau "
         "„o zi bună” primul — clientul își ia rămas-bun, tu răspunzi. Când clientul "
         "spune că asta e tot sau mulțumește la final, răspunde scurt și încheie cu "
         "„La revedere!”."
