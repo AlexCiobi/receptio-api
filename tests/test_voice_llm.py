@@ -126,7 +126,7 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "Folosește DOAR" not in a["model"]["messages"][0]["content"], "the prompt stays on our side"
     assert a["transcriber"]["provider"] == "soniox" and a["transcriber"]["languages"] == ["ro"]
     assert "Clinica Test" in a["transcriber"]["customVocabulary"]
-    assert a["voice"]["model"] == "eleven_flash_v2_5"
+    assert a["voice"]["model"] == "eleven_v4_turbo"
     assert "," not in a["voice"]["chunkPlan"]["punctuationBoundaries"], "a comma is not where a sentence ends"
     assert "tool-calls" not in a["serverMessages"]
 
@@ -323,9 +323,8 @@ def test_the_call_ends_only_on_la_revedere_and_titles_are_read_in_full(monkeypat
     reps = a["voice"]["chunkPlan"]["formatPlan"]["replacements"]
     assert {"type": "exact", "key": "Dr.", "value": "doctor"} in reps
     assert a["voice"]["stability"] == 0.5, "the setting of the call he liked best"
-    # 0.9 and 0.95 both dragged on real calls, and v4 Turbo's own pace put
-    # him to sleep (10 Oct): faster than ElevenLabs' default, never slower.
-    assert a["voice"]["speed"] > 1.0
+    # 0.9 and 0.95 both dragged on real calls; v4 Turbo has no speed at all.
+    assert "speed" not in a["voice"]
     assert not a["startSpeakingPlan"].get("customEndpointingRules"), "cost ~1s on every turn; the wait moved to our side"
 
 
@@ -602,22 +601,22 @@ def test_a_thinker_is_not_made_to_wait_on_a_turn_they_finished() -> None:
     assert llm.grace_for("Cât mai devreme, săptămâna asta.", "call-fluent2") == 0
 
 
-def test_the_voice_is_his_in_romanian_a_little_faster(monkeypatch) -> None:
-    """10 Oct, after his call on v4 Turbo: "vorbește puțin cam încet, te ia
-    somnul". v4 Turbo has no speed setting, so the same voice moved to Flash
-    v2.5, held to Romanian, at 1.1: 17.3 characters a second on the greeting
-    against 14.9, and 16.5–19.1 across fillers and answers on a test call.
-    The same voice on multilingual v2 if Flash fails, at the same pace."""
+def test_the_voice_is_his_on_v4_turbo_in_romanian(monkeypatch) -> None:
+    """10 Oct. On v4 Turbo his only complaint was the pace ("puțin cam
+    încet"); on Flash v2.5 at 1.1, the next call, "n-a vorbit clar, a avut un
+    pisat de accent". Back to v4 Turbo, held to Romanian. It has no speed
+    setting, so none is sent; the same voice on multilingual v2 if it fails."""
     from app.config import settings as s
 
     a = _assistant_for_test(monkeypatch)
     v = a["voice"]
     assert v["voiceId"] == s.voice_id == "gbLy9ep70G3JW53cTzFC"
-    assert (v["model"], v["language"], v["speed"]) == ("eleven_flash_v2_5", "ro", 1.1)
-    assert v["stability"] == 0.5
-    assert v["optimizeStreamingLatency"] == 0
+    assert (v["model"], v["language"], v["stability"]) == ("eleven_v4_turbo", "ro", 0.5)
+    # Vapi: ignored by eleven_v4_turbo. Sent, they would only mislead.
+    for ignored in ("speed", "style", "similarityBoost", "useSpeakerBoost", "optimizeStreamingLatency"):
+        assert ignored not in v, ignored
     (fallback,) = v["fallbackPlan"]["voices"]
-    assert (fallback["voiceId"], fallback["model"], fallback["speed"]) == (s.voice_id, "eleven_multilingual_v2", 1.1)
+    assert (fallback["voiceId"], fallback["model"]) == (s.voice_id, "eleven_multilingual_v2")
     assert fallback["optimizeStreamingLatency"] == 0
     # The fallback needs the plan too, or "la 12:30" is "la 2:30" again.
     assert fallback["chunkPlan"] == v["chunkPlan"]
@@ -689,7 +688,9 @@ def test_the_waits_are_short_enough_to_feel_like_an_answer() -> None:
     whole call and every filler after waited 1.5s; the goodbye waited 1s
     more. Both shortened: the filler still waits a little for a caller who
     pauses to think, and the goodbye a moment for a continuation."""
-    assert llm.THINKING_GRACE <= 0.7
+    # 0.7 still put 0.7s in front of his first two answers on 10 Oct, the
+    # "lag la început de apel": "Aș dori o. Am o carie…" made him a thinker.
+    assert llm.THINKING_GRACE <= 0.3
     assert llm.GOODBYE_GRACE <= 0.6
 
 

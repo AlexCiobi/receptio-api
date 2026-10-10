@@ -355,8 +355,10 @@ _thinkers: set[str] = set()
 #: the answer itself is not late by it. 1.5s once (they went on at 1.2s and
 #: 2.2s); on 10 Oct a single "Ăă" made him a thinker for the whole call, every
 #: filler after came 2.5–3s after his last word, and he said "a răspuns cam
-#: greu". A short wait keeps a breath from being talked over, no more.
-THINKING_GRACE = 0.7
+#: greu". At 0.7 the next call still opened with "lag": "Aș dori o. Am o
+#: carie…" made him a thinker and his first two answers waited for it. 0.3
+#: is about what Vapi's own 0.4s wait already covers.
+THINKING_GRACE = 0.3
 
 
 def grace_for(text: str, call_id: str, asked_before: str = "") -> float:
