@@ -131,15 +131,13 @@ def test_assistant_points_vapi_at_our_llm(monkeypatch) -> None:
     assert "tool-calls" not in a["serverMessages"]
 
 
-def test_every_substantive_turn_gets_an_immediate_specific_filler() -> None:
-    """The model's first word takes 1.3–2.5s on every turn (Vapi's
-    modelLatency once the filler no longer masks it); the filler is what the
-    caller hears in the meantime. Restricting it to diary turns left three
-    seconds of silence on plain ones, on a real call."""
+def test_only_a_turn_she_has_to_check_gets_an_immediate_filler() -> None:
+    """A filler where a receptionist would turn to the diary; none before
+    what she knows (11 Oct, tests/test_voice_says_what_she_knows.py)."""
     assert llm.filler_for("Vreau o programare mâine dimineață", []) in llm.FILLERS["lookup"]
     assert llm.filler_for("Aș vrea să anulez programarea de joi", []) in llm.FILLERS["cancel"]
-    assert llm.filler_for("Cât costă un detartraj acolo?", []) in llm.FILLERS["price"]
-    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
+    assert llm.filler_for("Cât costă un detartraj acolo?", []) is None
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) is None
 
 
 def test_a_question_is_never_unfinished() -> None:
@@ -432,10 +430,10 @@ def test_no_more_questions_is_a_goodbye_without_a_filler() -> None:
     assert not llm.is_farewell("E clar, și cât costă?")
 
 
-def test_a_short_statement_gets_no_filler_but_a_long_one_or_a_question_does() -> None:
+def test_a_statement_or_a_plain_question_gets_no_filler() -> None:
     assert llm.filler_for("Nu mai am nimic de adăugat acum.", []) is None
-    assert llm.filler_for("Perfect, perfect. Dar între ora zece și unsprezece pot face pe acolo. Aveți sală de așteptare?", []) in llm.FILLERS["default"]
-    assert llm.filler_for("Aveți parcare la clinică acolo?", []) in llm.FILLERS["default"]
+    assert llm.filler_for("Perfect, perfect. Dar între ora zece și unsprezece pot face pe acolo. Aveți sală de așteptare?", []) is None
+    assert llm.filler_for("Aveți parcare la clinică acolo?", []) is None
 
 
 def test_a_name_after_the_name_was_asked_gets_the_booking_bridge_at_once() -> None:
@@ -443,7 +441,7 @@ def test_a_name_after_the_name_was_asked_gets_the_booking_bridge_at_once() -> No
     asked = "Îmi puteți spune numele complet, pentru cele două programări?"
     assert llm.filler_for("Teodor Alexandru.", [], asked) in llm.BRIDGE["book_appointment"]
     assert llm.filler_for("Teodor Alexandru.", [], "Vi se potrivește?") not in llm.BRIDGE["book_appointment"]
-    assert llm.filler_for("Cât costă?", [], asked) is None or llm.filler_for("Cât costă?", [], asked) in llm.FILLERS["price"]
+    assert llm.filler_for("Cât costă?", [], asked) is None
 
 
 def test_a_hesitation_is_unfinished_and_gets_no_filler() -> None:
@@ -670,15 +668,15 @@ def test_the_number_answers_as_the_business_it_belongs_to(monkeypatch) -> None:
     assert warmed[0] == ("dentplus-id", "voice")
 
 
-def test_a_question_after_totul_e_clar_gets_its_filler() -> None:
+def test_a_question_after_totul_e_clar_is_not_a_goodbye() -> None:
     """10 Oct: "Ăă, totul este clar. Dar am o întrebare, de fapt. Cât durează
-    și cât costă detartrajul?" got no filler — "totul este clar" reads as a
-    goodbye — and three seconds of silence. A turn that asks for something
-    is not a closing, the same rule `is_farewell` keeps."""
+    și cât costă detartrajul?" read as a goodbye. A turn that asks for
+    something is not a closing, the same rule `is_farewell` keeps; the price
+    itself is answered straight, with no filler (11 Oct)."""
     asked = "Este totul clar sau mai aveți întrebări?"
     turn = "Ăă, totul este clar. Dar am o întrebare, de fapt. Cât durează și cât costă detartrajul?"
     assert not llm.is_farewell(turn, asked)
-    assert llm.filler_for(turn, [], asked) in llm.FILLERS["price"]
+    assert llm.filler_for(turn, [], asked) is None
     # A closing with nothing asked still gets none.
     assert llm.filler_for("Ăă, totul este clar. Mulțumesc frumos.", [], asked) is None
 

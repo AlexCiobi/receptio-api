@@ -72,22 +72,21 @@ router = APIRouter(prefix="/voice/llm", tags=["voice"])
 #: person would say it; the comma that came out in one breath did so on
 #: flash v2.5, which is no longer the model.
 #:
-#: On every substantive turn, not only the diary-bound ones. For a few hours
-#: they were restricted to look-ups, on a misreading of Vapi's numbers: the
-#: 220–600ms "modelLatency" on plain turns was the filler itself, the first
-#: chunk we send. The model's own first word takes 1.3–2.5s on every turn,
-#: and without a filler that was three seconds of silence, on a real call.
+#: Only where a receptionist would really check something: free times, a
+#: booking, a cancellation. Not before what she knows by heart. 11 Oct, on
+#: "Care e programul dumneavoastră?" answered "Imediat, verific.": "nu știi ca
+#: recepționer ce program ai? … la întrebări gen cât costă, ce program aveți,
+#: să nu mai zică o clipă, să spună direct". The hours, the prices, the
+#: address are in her prompt; the model answers them, and the caller waits
+#: for its first sentence (~1.7–2.3s on Sonnet 5.5) instead of hearing a
+#: filler at once. Until 11 Oct every substantive turn got one, after three
+#: seconds of silence on plain turns of a real call.
 FILLERS: dict[str, tuple[str, ...]] = {
     "lookup": (
         "Un moment, verific agenda. ", "O clipă, mă uit în agendă. ", "Imediat, verific. ",
         "Vă rog să-mi acordați un moment, verific. ", "O secundă, mă uit. ",
     ),
     "cancel": ("Un moment, caut programarea. ", "O clipă, verific. ", "Imediat, caut programarea. "),
-    "price": ("Vă spun imediat, o clipă. ", "O clipă, vă rog. ", "Un moment, verific. ", "Imediat, vă spun. "),
-    "default": (
-        "Un moment, vă rog. ", "O clipă, vă rog. ", "Imediat, vă rog. ",
-        "Vă rog să-mi acordați un moment, revin imediat. ", "O secundă, vă rog. ",
-    ),
     # An answer to a question of ours. "Da." to "Vă convine?" got no filler
     # and the model's first word at ~2.3s: 2.5–4.1s of silence on every real
     # call, and on one the caller started again just as the receptionist
@@ -105,6 +104,20 @@ _LOOKUP_WORDS = (
     "dimineaț", "dimineat", "după-amiaz", "dupa-amiaz", "după amiaz", "dupa amiaz", "pe seară", "pe seara", "seara ", "weekend",
 )
 _CANCEL_WORDS = ("anul", "renunț", "renunt", "nu mai pot veni", "nu mai vin", "nu mai ajung")
+#: What sends her to the diary. "programa" is a booking (programare,
+#: programarea), "programul" is the opening hours — "program" alone matched
+#: both, and the hours got "Imediat, verific." (11 Oct).
+_BOOKING_WORDS = (
+    "programa", "programăr", "programar", "programez", "programeaz", "programați", "programati",
+    "rezerv", "liber", "disponib", " loc ", "locuri", "reprogram", "mut ", "pot veni", "putea veni", "să vin", "sa vin",
+)
+#: A day or a part of the day, with nothing booked in the sentence: "Aveți
+#: ceva marți după-amiază?" is the diary; "Sunteți deschiși sâmbătă?" is not.
+_WHEN_WORDS = tuple(w for w in _LOOKUP_WORDS if not w.startswith(("program", "rezerv", "liber", "disponib", " loc", "locuri", "reprogram", "mut")))
+_HOURS_WORDS = (
+    "program ", "programul", "orar", "deschis", "deschiși", "deschisi", "deschide", "închis", "inchis", "închide", "inchide",
+    "lucrați", "lucrati", "ce oră", "ce ora",
+)
 _PRICE_WORDS = ("cât costă", "cat costa", "costă", "costa ", "preț", "pret", "tarif", "cât e", "cat e", "cât durează", "cat dureaza", "durează", "dureaza")
 
 #: A goodbye or a thank-you never gets a filler, whatever else is in it —
@@ -560,18 +573,21 @@ def filler_for(text: str, spoken_before: list[str], asked_before: str = "") -> s
     if len(words) < 3 or looks_unfinished(text):
         return None
     if any(w in t for w in _CANCEL_WORDS):
-        kind = "cancel"
-    elif any(w in t for w in _LOOKUP_WORDS):
-        kind = "lookup"
-    elif any(w in t for w in _PRICE_WORDS):
-        kind = "price"
-    elif len(words) >= 6 or "?" in text:
-        # A short statement with nothing asked ("Nu mai am nimic de zis.")
-        # is answered in a breath; "Imediat, vă rog" before it is noise.
-        kind = "default"
-    else:
-        return None
-    return _pick(FILLERS[kind], spoken_before)
+        return _pick(FILLERS["cancel"], spoken_before)
+    if needs_diary(t):
+        return _pick(FILLERS["lookup"], spoken_before)
+    # The hours, a price, the address: she knows them and says them. If the
+    # model goes to a tool after all, the bridge says so when it does.
+    return None
+
+
+def needs_diary(t: str) -> bool:
+    """The turn asks for something only the diary knows (`t` is padded, lower-case)."""
+    # "Bună seara, cât costă…" names no evening.
+    t = re.sub(r"\bbun[ăa] (seara|dimineața|dimineata)\b", " ", t)
+    if any(w in t for w in _BOOKING_WORDS):
+        return True
+    return any(w in t for w in _WHEN_WORDS) and not any(w in t for w in _HOURS_WORDS)
 
 
 _ACKS_SAID = frozenset(FILLERS["ack_yes"] + FILLERS["ack_no"] + FILLERS["ack_choice"])
