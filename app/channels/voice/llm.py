@@ -955,6 +955,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         voiced = False
         answer, failed = "", False
         outbox = _Outbox(allowed=closing)
+        first_said = False
 
         async def until_speak() -> None:
             wait = speak_at - loop.time()
@@ -1011,6 +1012,12 @@ async def chat_completions(request: Request, business_id: str, token: str):
                         if not voiced:
                             await until_speak()
                             voiced = True
+                        # Her first sentence is spoken now, not when the
+                        # answer ends: without the flush the voice started
+                        # 1.1–1.4s after it, against 0.4s for a filler, which
+                        # is flushed (11 Oct, once the hours lost theirs).
+                        if not first_said:
+                            out, first_said = out + FLUSH, True
                         yield _chunk(chunk_id, model_name, {"content": out})
                 elif event["type"] == "tool":
                     if event["name"] in ("book_appointment", "cancel_appointment"):

@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.channels.voice import llm
+from tests.speech import parts
 from app.config import settings
 from app.models.conversation import Reply
 
@@ -88,12 +89,11 @@ def test_turn_is_streamed_in_openai_shape_with_a_bridge(client: TestClient) -> N
     assert frames[-1] == "[DONE]"
     deltas = [f["choices"][0]["delta"].get("content", "") for f in frames[:-1]]
     joined = "".join(deltas)
-    assert joined.endswith(" <flush /> Avem loc luni la nouă."), joined
+    ours, answer = parts(joined)
+    assert answer == "Avem loc luni la nouă.", joined
     # "Vreau un detartraj luni" is a look-up turn: the filler goes out at once
     # and the tool bridge stays quiet, so the caller hears one acknowledgement.
-    first = joined.split(" <flush />")[0].strip()
-    assert first in {f.strip() for f in llm.FILLERS["lookup"]}, first
-    assert joined.count("<flush />") == 1
+    assert len(ours) == 1 and ours[0] in {f.strip() for f in llm.FILLERS["lookup"]}, ours
     assert frames[-2]["choices"][0]["finish_reason"] == "stop"
     assert all(f["object"] == "chat.completion.chunk" for f in frames[:-1])
 
@@ -307,7 +307,7 @@ def test_a_greeting_echo_is_not_spoken(client: TestClient) -> None:
         json={"messages": [{"role": "user", "content": "Bună ziua. Aș dori un detartraj, vă rog."}], "call": {"id": "call-echo"}},
     )
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
-    spoken = said.split("<flush />")[-1].strip()
+    spoken = parts(said)[1]
     assert spoken.startswith("Pentru ce zi"), said
     assert "Bună ziua" not in spoken
 
@@ -365,7 +365,7 @@ def test_a_time_split_across_deltas_is_still_spoken_in_words(client: TestClient)
         json={"messages": [{"role": "user", "content": "Aveți liber mâine dimineață?"}], "call": {"id": "call-split"}},
     )
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
-    spoken = said.split("<flush />")[-1].strip()
+    spoken = parts(said)[1]
     assert spoken == "Avem loc mâine la ora nouă și jumătate, cu doctor Ionescu. Vă convine?", said
 
 
@@ -826,9 +826,9 @@ def test_a_model_that_stalls_is_covered_by_a_filler(client: TestClient, monkeypa
         json={"messages": [{"role": "user", "content": "Ok."}], "call": {"id": "call-stall"}},
     )
     said = "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1])
-    stall, rest = said.split("<flush />")
-    assert stall.strip() + " " in llm.STALLS, said
-    assert rest.strip() == "Cu plăcere! La revedere!"
+    (stall,), rest = parts(said)
+    assert stall + " " in llm.STALLS, said
+    assert rest == "Cu plăcere! La revedere!"
 
 
 def test_a_caller_who_paused_gets_the_whole_sentence_heard_and_a_moment(client: TestClient, monkeypatch) -> None:
@@ -893,7 +893,7 @@ def test_once_closing_every_answer_asks_for_more_questions(client: TestClient) -
             llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
             json={"messages": messages, "call": {"id": f"call-close-{abs(hash(answer + asked))}"}},
         )
-        return "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1]).split("<flush />")[-1].strip()
+        return parts("".join(f["choices"][0]["delta"].get("content", "") for f in _frames(r.text)[:-1]))[1]
 
     closing = "Programarea este confirmată. Este totul clar sau mai aveți întrebări?"
     said = said_for("Detartrajul durează patruzeci și cinci de minute.", closing)

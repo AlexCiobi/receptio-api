@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from app.booking.base import BookingResult
 from app.channels.voice import llm
+from tests.speech import parts
 from app.config import settings
 from app.core.tools import BOOK, ToolDispatcher
 from app.models.conversation import Channel, ChannelContext, Reply
@@ -112,7 +113,7 @@ def test_the_diary_bridge_still_follows_an_acknowledgement(client: TestClient) -
     moment, verific agenda." — rather than three seconds of nothing."""
     client.app.state.orchestrator = _LooksUp()
     said = _said(client, _turn(("assistant", "Vă convine luni sau preferați altă zi?"), ("user", "Prefer joi.")), "call-ack-bridge")
-    ack, bridge, answer = [p.strip() for p in said.split("<flush />")]
+    (ack, bridge), answer = parts(said)
     assert ack + " " in llm.FILLERS["ack_choice"], said
     assert bridge + " " in llm.BRIDGE["find_available_slots"], said
     assert answer == "Joi avem liber la ora nouă."
@@ -139,7 +140,7 @@ def test_a_question_after_mai_aveti_intrebari_gets_no_filler_and_a_moment(client
     t0 = time.monotonic()
     said = _said(client, messages, "call-last-questions")
     assert time.monotonic() - t0 >= 0.4
-    assert "<flush />" not in said, said  # nothing before the answer
+    assert parts(said)[0] == [], said  # nothing before the answer
     assert said.startswith("Consultația costă două sute de lei."), said
 
 

@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.channels.voice import llm
+from tests.speech import parts
 from app.config import settings
 from app.models.conversation import Reply
 
@@ -98,7 +99,7 @@ def _said(client: TestClient, turn: str, call_id: str) -> str:
 def test_the_hours_are_said_straight_away(client: TestClient) -> None:
     client.app.state.orchestrator = _KnowsIt()
     said = _said(client, "Bună ziua. Care e programul dumneavoastră?", "call-hours")
-    assert "<flush />" not in said, said
+    assert parts(said)[0] == [], said
     assert said.strip().startswith("De luni până vineri"), said
 
 
@@ -107,7 +108,7 @@ def test_a_check_she_did_not_announce_is_still_said(client: TestClient) -> None:
     bridge says so at that moment, not before."""
     client.app.state.orchestrator = _ChecksAnyway()
     said = _said(client, "Doctorul Marin vine și el la clinică?", "call-checks")
-    bridge, answer = [p.strip() for p in said.split("<flush />")]
+    (bridge,), answer = parts(said)
     assert bridge + " " in llm.BRIDGE["find_available_slots"], said
     assert answer == "Doctorul Marin are liber vineri de la zece."
 
@@ -125,7 +126,7 @@ def _voiced(client: TestClient, pieces: list[str]) -> str:
             yield {"type": "done", "reply": Reply(text="")}
 
     client.app.state.orchestrator = _Splits()
-    return _said(client, "Aveți ceva vineri?", "call-split").split("<flush />")[-1].strip()
+    return parts(_said(client, "Aveți ceva vineri?", "call-split"))[1]
 
 
 def test_a_time_split_anywhere_by_the_stream_is_said_whole(client: TestClient) -> None:
@@ -174,7 +175,7 @@ def test_her_first_answer_does_not_ask_for_more_questions(client: TestClient) ->
         GREETING + [{"role": "user", "content": "Care e programul dumneavoastră?"}],
         "call-early-close",
     )
-    assert said.strip() == "Luni până vineri de la nouă până la nouăsprezece.", said
+    assert parts(said) == ([], "Luni până vineri de la nouă până la nouăsprezece."), said
 
 
 def test_after_a_booking_she_asks_for_more_questions(client: TestClient) -> None:
@@ -187,7 +188,7 @@ def test_after_a_booking_she_asks_for_more_questions(client: TestClient) -> None
         GREETING + [{"role": "assistant", "content": "Pe ce nume fac programarea?"}, {"role": "user", "content": "Ion Pop."}],
         "call-booked-close",
     )
-    assert said.rstrip().endswith("Programarea este confirmată, luni la paisprezece. Mai aveți alte întrebări?"), said
+    assert parts(said)[1].endswith("Programarea este confirmată, luni la paisprezece. Mai aveți alte întrebări?"), said
 
 
 def test_the_question_stays_if_it_is_all_she_has_to_say(client: TestClient) -> None:
@@ -197,4 +198,18 @@ def test_the_question_stays_if_it_is_all_she_has_to_say(client: TestClient) -> N
         GREETING + [{"role": "user", "content": "Bine, am înțeles tot ce mi-ați spus până acum."}],
         "call-only-question",
     )
-    assert said.strip().endswith("Mai aveți alte întrebări?"), said
+    assert parts(said)[1].endswith("Mai aveți alte întrebări?"), said
+
+
+def test_her_first_sentence_is_spoken_at_once(client: TestClient) -> None:
+    """Unflushed, the voice started 1.1–1.4s after her first sentence; a
+    flushed filler starts in 0.4s (Vapi log, 11 Oct)."""
+    said = _turn_said(
+        client,
+        [{"type": "text", "delta": "Luni până vineri de la 9:00 la 19:00. "}, {"type": "text", "delta": "Sâmbătă de la 9:00 la 14:00."}],
+        GREETING + [{"role": "user", "content": "Care e programul dumneavoastră?"}],
+        "call-first-flush",
+    )
+    first, rest = [p.strip() for p in said.split("<flush />")]
+    assert first == "Luni până vineri de la nouă la nouăsprezece."
+    assert rest == "Sâmbătă de la nouă la paisprezece."
