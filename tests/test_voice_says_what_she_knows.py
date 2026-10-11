@@ -138,3 +138,63 @@ def test_a_time_split_anywhere_by_the_stream_is_said_whole(client: TestClient) -
     for i in range(1, len(text)):
         assert _voiced(client, [text[:i], text[i:]]) == whole, (text[:i], text[i:])
     assert _voiced(client, ["Vineri avem liber de la 9:00 l", "a 10:30.", " Vă convine o", "ra 9 sau o", "ra 10?"]) == whole
+
+
+# --- "Mai aveți alte întrebări?" only once there is something to close ------
+
+
+def _turn_said(client: TestClient, events: list[dict], messages: list[dict], call_id: str) -> str:
+    class _Says:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            for e in events:
+                yield e
+            yield {"type": "done", "reply": Reply(text="")}
+
+    client.app.state.orchestrator = _Says()
+    r = client.post(
+        llm.llm_url("b1").replace("https://api.example", "") + "/chat/completions",
+        json={"messages": messages, "call": {"id": call_id}},
+    )
+    frames = [json.loads(f.split("data: ", 1)[1]) for f in r.text.strip().split("\n\n")[:-1]]
+    return "".join(f["choices"][0]["delta"].get("content", "") for f in frames)
+
+
+GREETING = [{"role": "system", "content": "x"}, {"role": "assistant", "content": "Bună ziua, ați sunat la Clinica DentPlus. Cu ce vă pot ajuta?"}]
+
+
+def test_her_first_answer_does_not_ask_for_more_questions(client: TestClient) -> None:
+    """Haiku 5.5, 11 Oct: "Luni până vineri de la nouă până la nouăsprezece…
+    Mai aveți alte întrebări?" on the first turn; after it the whole call was
+    in closing, with no filler and every answer held."""
+    said = _turn_said(
+        client,
+        [{"type": "text", "delta": "Luni până vineri de la 9:00 până la 19:00. "}, {"type": "text", "delta": "Mai aveți alte întrebări?"}],
+        GREETING + [{"role": "user", "content": "Care e programul dumneavoastră?"}],
+        "call-early-close",
+    )
+    assert said.strip() == "Luni până vineri de la nouă până la nouăsprezece.", said
+
+
+def test_after_a_booking_she_asks_for_more_questions(client: TestClient) -> None:
+    said = _turn_said(
+        client,
+        [
+            {"type": "tool", "name": "book_appointment"},
+            {"type": "text", "delta": "Programarea este confirmată, luni la 14:00. Mai aveți alte întrebări?"},
+        ],
+        GREETING + [{"role": "assistant", "content": "Pe ce nume fac programarea?"}, {"role": "user", "content": "Ion Pop."}],
+        "call-booked-close",
+    )
+    assert said.rstrip().endswith("Programarea este confirmată, luni la paisprezece. Mai aveți alte întrebări?"), said
+
+
+def test_the_question_stays_if_it_is_all_she_has_to_say(client: TestClient) -> None:
+    said = _turn_said(
+        client,
+        [{"type": "text", "delta": "Mai aveți alte întrebări?"}],
+        GREETING + [{"role": "user", "content": "Bine, am înțeles tot ce mi-ați spus până acum."}],
+        "call-only-question",
+    )
+    assert said.strip().endswith("Mai aveți alte întrebări?"), said

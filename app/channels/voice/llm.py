@@ -225,6 +225,38 @@ def announces_question(text: str) -> bool:
     return bool(words & _YES) and words <= _ANNOUNCE and "?" not in text
 
 
+class _Outbox:
+    """What goes to the voice: whole sentences, as Vapi cuts them anyway.
+
+    Before a booking or a cancellation in this call, none that asks for more
+    questions. Haiku 5.5 ended its very first answer with "Mai aveți alte
+    întrebări?" (11 Oct) despite the prompt, and once said, the rest of the
+    call is in closing: no filler before the diary, and every answer held
+    `PAUSER_GRACE`. Kept if it is all she had to say.
+    """
+
+    def __init__(self, allowed: bool) -> None:
+        self.allowed, self.buf, self.dropped, self.sent = allowed, "", "", False
+
+    def take(self, text: str, final: bool = False) -> str:
+        self.buf += text
+        cut = len(self.buf) if final else max(self.buf.rfind(c) for c in ".?!") + 1
+        out, self.buf = self.buf[:cut], self.buf[cut:]
+        if not self.allowed:
+            kept = []
+            for sentence in re.split(r"(?<=[.?!])(?=\s)", out):
+                if sentence.strip().endswith("?") and any(k in sentence.lower() for k in _CLOSING_ASKED):
+                    self.dropped += sentence
+                else:
+                    kept.append(sentence)
+            out = "".join(kept)
+            if final and not self.sent and not out.strip():
+                out = self.dropped
+        if out.strip():
+            self.sent = True
+        return out
+
+
 def needs_anything_else(answer: str) -> bool:
     low = answer.lower()
     return bool(answer.strip()) and not answer.rstrip().endswith("?") and "la revedere" not in low and not any(
@@ -922,6 +954,7 @@ async def chat_completions(request: Request, business_id: str, token: str):
         speak_at = loop.time() + hold
         voiced = False
         answer, failed = "", False
+        outbox = _Outbox(allowed=closing)
 
         async def until_speak() -> None:
             wait = speak_at - loop.time()
@@ -973,15 +1006,18 @@ async def chat_completions(request: Request, business_id: str, token: str):
                         held, opening = strip_greeting_echo(held), False
                     tail = _NUMBER_TAIL.search(held)
                     ready, held = (held[: tail.start()], held[tail.start():]) if tail else (held, "")
-                    if ready:
+                    out = outbox.take(speak_numbers(ready)) if ready else ""
+                    if out:
                         if not voiced:
                             await until_speak()
                             voiced = True
-                        yield _chunk(chunk_id, model_name, {"content": speak_numbers(ready)})
-                elif event["type"] == "tool" and may_bridge:
+                        yield _chunk(chunk_id, model_name, {"content": out})
+                elif event["type"] == "tool":
+                    if event["name"] in ("book_appointment", "cancel_appointment"):
+                        outbox.allowed = True
                     # Nothing but an ack went out and the model went to the
                     # diary: say so rather than go quiet.
-                    bridge = BRIDGE.get(event["name"])
+                    bridge = BRIDGE.get(event["name"]) if may_bridge else None
                     if bridge:
                         await until_speak()
                         spoken = voiced = True
@@ -992,10 +1028,11 @@ async def chat_completions(request: Request, business_id: str, token: str):
         finally:
             if not task.done():
                 task.cancel()
-        if held:
+        out = outbox.take(speak_numbers(strip_greeting_echo(held) if opening else held) if held else "", final=True)
+        if out:
             if not voiced:
                 await until_speak()
-            yield _chunk(chunk_id, model_name, {"content": speak_numbers(strip_greeting_echo(held) if opening else held)})
+            yield _chunk(chunk_id, model_name, {"content": out})
         if closing and not failed and needs_anything_else(answer):
             yield _chunk(chunk_id, model_name, {"content": " " + ANYTHING_ELSE_QUESTIONS})
         yield _chunk(chunk_id, model_name, {}, "stop")
