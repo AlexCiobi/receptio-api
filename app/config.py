@@ -30,7 +30,12 @@ class Settings(BaseSettings):
     #: Sonnet 5.5 since 2026-10-10: measured on DentPlus's own prompt and
     #: tools, its first word came at 0.64–0.78s against Sonnet 5's 0.76–0.86
     #: (Opus 5.5 ~1.0s), and it is the newer model.
-    voice_model: str = "claude-sonnet-5-5"
+    #: Haiku 5.5 since 2026-10-11, his choice: with no filler before the
+    #: hours and the prices, the caller waits for the model's first sentence,
+    #: and Haiku's came at ~0.9–1.1s against Sonnet 5.5's ~1.7–2.3s on the
+    #: same prompt. It said "nouă seara" for 19:00 and asked "Mai aveți alte
+    #: întrebări?" from turn two until the prompt was made plainer.
+    voice_model: str = "claude-haiku-5-5"
     #: ElevenLabs voice, from the voice library, given by Alexandru on
     #: 2026-10-10. Before it, k1tFw6wFoibtJrwu6GTz (2026-09-20), which he
     #: came to dislike on every model tried; before that Rachel, an English

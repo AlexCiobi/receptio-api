@@ -27,15 +27,19 @@ from app.models.kb import KnowledgeBase
 _CHANNEL_STYLE: dict[Channel, str] = {
     Channel.VOICE: (
         "Vorbești la telefon. Răspunsuri foarte scurte, o singură idee pe replică, "
-        "maximum două propoziții. Fără emoji, fără liste, fără formatare. "
-        # "la ora 09:00" was read too fast to catch; the voice endpoint also
-        # rewrites clock times into words, this keeps the model from padding.
-        "Orele le spui ca în vorbire: „ora nouă”, „nouă și jumătate”, "
-        "„treisprezece și un sfert” — niciodată „09:00”. "
+        "maximum două propoziții și cel mult o întrebare. Fără emoji, fără liste, fără formatare. "
+        # The voice endpoint says clock times in words itself (speak_numbers:
+        # "12:30" -> "douăsprezece și jumătate"), with the hour's gender right.
+        # Written out by the model they went wrong: Haiku 5.5 said 19:00 as
+        # "ora nouă seara" and 12:30 as "doisprezece și jumătate" (11 Oct),
+        # and offered an hour it had converted instead of copied.
+        "Orele le scrii cu cifre, exact ca pe ceas, cu 24 de ore: „9:00”, „14:30”, "
+        "„de la 12:30 până la 16:30” — sistemul le rostește corect. Nu le scrie în "
+        "litere și nu le muta pe „seara” sau „după-amiaza”. "
         # "45 de minute" and "120 lei" came out as "45. De minute. Și costă.
         # 100. 20 lei" on a real call (9 Oct): the voice reads digits in
         # bursts. Words it reads at the pace of speech, with the right gender.
-        "La fel prețurile, duratele și orice alt număr: scrie-le în litere, cum le "
+        "În schimb prețurile, duratele și orice alt număr care nu e o oră: scrie-le în litere, cum le "
         "spui, „o sută douăzeci de lei”, „patruzeci și cinci de minute”, „două "
         "persoane”, niciodată cu cifre. „RON” se spune „lei”. "
         # The voice endpoint says "un moment" the instant the caller stops
@@ -63,9 +67,12 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         "spune ce ai înțeles și întreabă scurt doar ce lipsește. "
         # After a confirmation the model said "O zi bună vă dorim!" and the call
         # ended, while the caller still had a question.
-        "După ce confirmi o programare, întreabă dacă totul e clar sau dacă mai "
-        "are întrebări. Din acel moment, încheie fiecare răspuns cu „Mai aveți alte "
-        "întrebări?”, ca să nu rămână liniște pe fir. Nu încheia tu conversația și nu spune „la revedere” sau "
+        # Haiku 5.5 ended every reply with it from the second turn on, before
+        # any booking, and once twice in a row (11 Oct). After the first time
+        # the voice endpoint adds it itself where it is missing.
+        "Numai după ce ai confirmat o programare, încheie replica de confirmare cu "
+        "„Mai aveți alte întrebări?”, ca să nu rămână liniște pe fir; înainte de "
+        "asta nu o pune. Nu încheia tu conversația și nu spune „la revedere” sau "
         "„o zi bună” primul — clientul își ia rămas-bun, tu răspunzi. Când clientul "
         "spune că asta e tot sau mulțumește la final, răspunde scurt și încheie cu "
         "„La revedere!”."

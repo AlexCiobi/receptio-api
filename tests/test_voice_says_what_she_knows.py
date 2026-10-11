@@ -110,3 +110,31 @@ def test_a_check_she_did_not_announce_is_still_said(client: TestClient) -> None:
     bridge, answer = [p.strip() for p in said.split("<flush />")]
     assert bridge + " " in llm.BRIDGE["find_available_slots"], said
     assert answer == "Doctorul Marin are liber vineri de la zece."
+
+
+# --- clock times, now written in digits ------------------------------------
+
+
+def _voiced(client: TestClient, pieces: list[str]) -> str:
+    class _Splits:
+        deps = type("D", (), {"conversations": _NoStore()})()
+
+        async def respond_stream(self, ctx, text):
+            for p in pieces:
+                yield {"type": "text", "delta": p}
+            yield {"type": "done", "reply": Reply(text="")}
+
+    client.app.state.orchestrator = _Splits()
+    return _said(client, "Aveți ceva vineri?", "call-split").split("<flush />")[-1].strip()
+
+
+def test_a_time_split_anywhere_by_the_stream_is_said_whole(client: TestClient) -> None:
+    """The model writes "10:30" and the voice endpoint says it; the stream may
+    cut the text anywhere. "la 10:30." held only "30." and went out as "la
+    zece:30"; "o" + "ra 9" left "9" a digit (11 Oct)."""
+    text = "Vineri avem liber de la 9:00 la 10:30. Vă convine ora 9 sau ora 10?"
+    whole = "Vineri avem liber de la nouă la zece și jumătate. Vă convine ora nouă sau ora zece?"
+    assert _voiced(client, [text]) == whole
+    for i in range(1, len(text)):
+        assert _voiced(client, [text[:i], text[i:]]) == whole, (text[:i], text[i:])
+    assert _voiced(client, ["Vineri avem liber de la 9:00 l", "a 10:30.", " Vă convine o", "ra 9 sau o", "ra 10?"]) == whole

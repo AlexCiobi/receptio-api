@@ -175,5 +175,5 @@ async def test_voice_streams_text_and_uses_the_voice_model(monkeypatch) -> None:
     assert deltas == ["Avem loc ", "luni la nouă.", " Vă convine?"]
     assert events[-1]["type"] == "done"
     assert events[-1]["reply"].text == "Avem loc luni la nouă. Vă convine?"
-    assert calls[0]["model"] == "claude-sonnet-5-5"
+    assert calls[0]["model"] == "claude-haiku-5-5"
     assert calls[0]["output_config"] == {"effort": "low"}

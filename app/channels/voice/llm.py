@@ -346,7 +346,12 @@ def _bare_hour(match: re.Match) -> str:
 _CLOCK = re.compile(r"\b(\d{1,2})[:.](\d{2})\b")
 _BARE_HOUR = re.compile(r"(\b(?:ora|la|de la|până la|pana la)\s+)(\d{1,2})\b(?![:.]\d)")
 #: A tail that may still be growing into a time — held for the next delta.
-_NUMBER_TAIL = re.compile(r"(\d{1,2}[:.]?\d{0,2}|\b(?:ora|la)\s*)$")
+#: Whole: the number from its first digit, with the "ora"/"la" before it,
+#: and those words even half-written ("o", "l"). The tail used to start
+#: anywhere, so "la 10:30." held only "30." and "la 10:" went out alone —
+#: "la zece:30" — and "o" + "ra 9" left the 9 a digit (11 Oct, once the
+#: model writes clock times in digits).
+_NUMBER_TAIL = re.compile(r"((?:\b(?:ora|la)\s+)?(?<![\d:.])\d{1,2}(?:[:.]\d{0,2})?|\b(?:o|or|ora|l|la)\s*)$")
 
 
 def speak_numbers(text: str) -> str:

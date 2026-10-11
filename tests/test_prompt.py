@@ -134,7 +134,8 @@ def test_voice_model_leaves_the_filler_to_the_receptionist_and_asks_a_name_once(
 def test_voice_confirms_with_the_name_asks_before_closing_and_never_guesses_a_doctors_gender():
     voice = build_system_prompt(make_kb(), Channel.VOICE)[0]["text"].lower()
     assert "numele clientului" in voice and "confirm" in voice
-    assert "totul e clar" in voice or "totul este clar" in voice
+    # After the confirmation, not before it (11 Oct, Haiku asked from turn two).
+    assert "după ce ai confirmat o programare" in voice and "mai aveți alte întrebări?" in voice
     assert "nu încheia" in voice and "la revedere" in voice
     assert "doamna" in voice and "domnul" in voice and "genul" in voice
     assert "„doctor " in voice or "«doctor " in voice
