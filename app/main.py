@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -119,7 +120,9 @@ app.include_router(playground_router)
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "recepta-api"}
+    # Which commit is serving: a deploy shows here, not by guessing from how
+    # the receptionist answers (11 Oct, a push Render did not pick up).
+    return {"status": "ok", "service": "recepta-api", "commit": os.environ.get("RENDER_GIT_COMMIT", "")[:7]}
 
 
 @app.get("/health/db")
