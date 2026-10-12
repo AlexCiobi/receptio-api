@@ -177,7 +177,7 @@ async def test_the_hours_are_asked_without_tools_and_the_diary_with_them() -> No
     await _say(_brain(orch), [{"role": "assistant", "content": "Vreți să anulați programarea?"}, {"role": "user", "content": "Da, vreau să anulez."}])
     await _say(_brain(orch), [{"role": "assistant", "content": "Doriți să faceți o programare?"}, {"role": "user", "content": "Și ce prețuri aveți?"}])
     await _say(_brain(orch), [{"role": "assistant", "content": "Pe ce nume fac programarea?"}, {"role": "user", "content": "Alexandru Ciobanu"}])
-    assert orch.leans == [True, True, True, True, False, True, False]
+    assert orch.leans == [True, True, True, True, False, True, True]
 
 
 @pytest.mark.anyio
@@ -207,3 +207,21 @@ async def test_a_bare_greeting_waits_for_the_rest(monkeypatch) -> None:
     await _say(_brain(orch), [{"role": "assistant", "content": GREETING}, {"role": "user", "content": "Bună ziua."}])
     assert asyncio.get_running_loop().time() - t0 >= 0.2
     assert brain_module.only_greets("Alo, bună ziua!") and not brain_module.only_greets("Bună ziua, cât costă?")
+
+
+@pytest.mark.anyio
+async def test_one_pause_early_does_not_slow_every_answer_after() -> None:
+    import app.channels.phone.brain as brain_module
+
+    orch = _Orchestrator(_text("Consultația costă două sute de lei."))
+    messages = [
+        {"role": "assistant", "content": GREETING},
+        {"role": "user", "content": "Bună ziua. Mă doare foarte"},
+        {"role": "user", "content": "tare măseaua."},  # went on past a pause
+        {"role": "assistant", "content": "Îmi pare rău. Avem loc mâine la nouă. Vă convine?"},
+        {"role": "user", "content": "Cât costă consultația?"},
+    ]
+    t0 = asyncio.get_running_loop().time()
+    await _say(_brain(orch), messages)
+    assert asyncio.get_running_loop().time() - t0 < 0.3
+    assert brain_module.joined(messages[:3]) and not brain_module.joined(messages)

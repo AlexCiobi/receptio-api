@@ -224,9 +224,10 @@ def _dialled(participant: rtc.RemoteParticipant, metadata: str) -> str | None:
 
 
 #: Without Soniox's semantic endpointing the end of the caller's turn is a
-#: silence: this long, plus `endpointing.min_delay`. Unfinished sentences and
+#: silence: this long, plus `endpointing.min_delay`. 0.35 split his
+#: sentences at every breath on real calls ("Mă doare foarte" | "tare…"). Unfinished sentences and
 #: hesitations wait longer in brain.py, as on the Vapi line.
-VAD_SILENCE = 0.35
+VAD_SILENCE = 0.45
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -276,7 +277,8 @@ async def answer(ctx: JobContext) -> None:
             conversations=conversations,
             contacts=ContactRepo(),
             booking=InternalBooking(),
-        )
+        ),
+        lean_model=settings.phone_lean_model or None,
     )
     line = await line_for(business_id, kb)
     call_id = f"lk:{ctx.room.name}"

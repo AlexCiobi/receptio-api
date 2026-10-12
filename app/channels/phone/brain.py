@@ -39,7 +39,6 @@ from app.channels.voice.llm import (
     BRIDGE,
     GOODBYE_GRACE,
     HESITATION_GRACE,
-    PAUSER_GRACE,
     STALL_AFTER,
     STALLS,
     THINKING_ACKS,
@@ -64,10 +63,10 @@ from app.channels.voice.llm import (
     in_closing,
     is_farewell,
     looks_unfinished,
+    is_ours,
     may_still_greet,
     needs_anything_else,
     needs_diary,
-    patience_for,
     speak_numbers,
     strip_greeting_echo,
     wants_time,
@@ -102,6 +101,13 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     """
     t = " " + " ".join(re.sub(r"[^\w\s-]", " ", text.lower()).split()) + " "
     picks_time = bool(re.search(r"\b(la|ora|de la)\s+\d", t)) and not set(t.split()) & _YES
+    # The name given after she asked for it ("Pe ce nume…?", "…numele
+    # complet?"): the fast model writes the booking and the tool makes it
+    # (orchestrator `_lean_book`).
+    if (filler and filler in BRIDGE["book_appointment"]) or (
+        "nume" in asked_before.lower() and len(t.split()) <= 5 and not re.search(r"\d", t)
+    ):
+        return True
     if filler and filler not in FILLERS["lookup"] and not (picks_time and filler in _ACKS_SAID):
         return False
     if any(w in t for w in _CANCEL_WORDS):
@@ -121,6 +127,28 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     # aveți?" after "Doriți o programare?" went the slow way (12 Oct).
     asks = "?" in text or t.split()[:1] in (["cât"], ["cat"], ["ce"], ["care"], ["unde"], ["când"], ["cand"], ["cum"], ["aveți"], ["aveti"])
     return bool(needs_diary(t)) or bool(asks)
+
+
+#: Before her first sound, on the turn right after the caller went on past a
+#: pause (two of their lines with nothing real of hers between). Not for the
+#: rest of the call: the Vapi line's rule (PAUSER_GRACE, 1.5s on every turn
+#: once it happened, for his mother's slow speech) added 1.5s to every
+#: answer of his second real call on this line after one pause (12 Oct), on
+#: a line that ends turns on 0.45s of silence and splits sentences more.
+JOINED_GRACE = 0.4
+#: After "Mai aveți alte întrebări?" the caller's question often comes in
+#: pieces; Vapi waited 1.5s here.
+CLOSING_GRACE = 0.8
+
+
+def joined(messages: list[dict[str, Any]]) -> bool:
+    """This turn is the caller going on after a pause: their last two lines run on."""
+    roles = []
+    for m in reversed(messages):
+        if m.get("role") == "assistant" and not is_ours(str(m.get("content") or "")):
+            break
+        roles.append(m.get("role"))
+    return roles.count("user") >= 2
 
 
 #: A turn that is only a greeting ("Bună ziua.") waits this long before it is
@@ -206,7 +234,7 @@ class Brain:
             return
         ctx = self._ctx(messages)
         store = self.orchestrator.deps.conversations
-        hold = patience_for(messages, text)
+        hold = JOINED_GRACE if joined(messages) else 0.0
         closing = in_closing(messages)
 
         if wants_time(text):
@@ -228,7 +256,7 @@ class Brain:
 
         more = asked_for_more(messages)
         if more:
-            hold = max(hold, PAUSER_GRACE)
+            hold = max(hold, CLOSING_GRACE)
         spoken_before = _spoken.get(self.call_id, [])
         filler = None if more else filler_for(text, spoken_before, asked_before)
         grace = max(grace_for(text, self.call_id, asked_before), hold) if filler else 0.0

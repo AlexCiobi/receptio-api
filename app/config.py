@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     #: The voice: "cartesia" (Sonic 3 in Romanian through LiveKit's credit)
     #: until ElevenLabs is available, then "elevenlabs" with `voice_id`.
     phone_tts: str = "cartesia"
+    #: The model for lean turns on our own voice line (LiveKit Inference id);
+    #: empty = Claude for everything.
+    phone_lean_model: str = "openai/gpt-5.4-mini"
     #: The Cartesia voice when `phone_tts` is "cartesia": "Andrada", the one
     #: female ro-RO voice in Cartesia's library on 12 Oct ("clear and
     #: monotone"). Any other voice can be localized to Romanian in Cartesia.
@@ -62,10 +65,12 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     #: The name LiveKit dispatches phone calls to.
     phone_agent_name: str = "receptio"
-    #: "realtime": one model hears and speaks (Gemini Live), since 12 Oct
-    #: evening; "pipeline": transcriber -> Claude -> voice (brain.py), which
-    #: his calls found too slow (3–4s).
-    phone_engine: str = "realtime"
+    #: "pipeline": transcriber -> Claude -> Cartesia (brain.py); "realtime":
+    #: one model hears and speaks. Back on "pipeline" after his realtime call
+    #: (12 Oct): the greeting was cut by line noise, the OpenAI voice read
+    #: Romanian with an English accent and wrote it badly ("zici că e
+    #: analfabet"); Claude and the Andrada voice he had found good.
+    phone_engine: str = "pipeline"
     #: The speech-to-speech model for `phone_engine` "realtime": a LiveKit
     #: Inference model ("openai/gpt-realtime-2.1", "xai/grok-voice"), paid from
     #: the LiveKit credit with no account of its own, or "google" for Gemini

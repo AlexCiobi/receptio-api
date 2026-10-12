@@ -16,7 +16,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import LEAN_ESCAPE, build_system_prompt, lean_rule
+from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, build_system_prompt, lean_rule
 from app.core.tools import BOOK, CANCEL, FIND_SLOTS, ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -39,8 +39,14 @@ _MAX_TOKENS = {"voice": 300, "whatsapp": 700, "web": 900}
 class Orchestrator:
     """Stateless per-request coordinator over the KB, the model and the tools."""
 
-    def __init__(self, deps: Dependencies) -> None:
+    def __init__(self, deps: Dependencies, lean_model: str | None = None) -> None:
         self._deps = deps
+        #: A faster model for lean turns, as a LiveKit Inference id (only our
+        #: own voice line passes one). 12 Oct, on DentPlus's prompt: Haiku's
+        #: first sentence at a median ~1.1–1.3s, gpt-5.4-mini's at 0.75s,
+        #: with correct Romanian. Turns with tools stay with Claude.
+        self._lean_model = lean_model
+        self._lean_llm = None
         #: Read-only access for adapters that need the same tools (voice).
         self.deps = deps
         self._client = AsyncAnthropic(api_key=settings.anthropic_api_key)
@@ -114,6 +120,56 @@ class Orchestrator:
 
         messages: list[dict[str, Any]] = list(history)
         tools_used: list[str] = []
+
+        if lean and self._lean_model:
+            try:
+                text = ""
+                head: str | None = ""
+                if self._lean_llm is None:
+                    from livekit.agents.inference import LLM as InferenceLLM
+
+                    # One instance per call: its HTTP connection stays warm
+                    # between turns (a fresh one cost ~0.8s on the first turn).
+                    self._lean_llm = InferenceLLM(model=self._lean_model)
+                async for delta in _lean_stream(self._lean_llm, system, messages):
+                    if head is not None:
+                        head += delta
+                        start = head.lstrip()
+                        if start.startswith(LEAN_ESCAPE):
+                            logger.info("lean miss for %r", user_text[:80])
+                            yield {"type": "lean_miss"}
+                            return
+                        if start.startswith(LEAN_BOOK):
+                            continue  # the whole booking line, then book it below
+                        if LEAN_ESCAPE.startswith(start) or LEAN_BOOK.startswith(start):
+                            continue
+                        delta, head = head, None
+                    text += delta
+                    yield {"type": "text", "delta": delta}
+                if head and head.strip().startswith(LEAN_BOOK):
+                    async for event in self._lean_book(ctx, kb, dispatcher, head.strip()[len(LEAN_BOOK):], pending, flush, tools_used):
+                        yield event
+                    return
+                if head and head.strip():
+                    if LEAN_ESCAPE.startswith(head.strip()):
+                        yield {"type": "lean_miss"}
+                        return
+                    text += head
+                    yield {"type": "text", "delta": head}
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("lean model %s failed; asking again with Claude", self._lean_model)
+                yield {"type": "lean_miss"}
+                return
+            text = text.strip()
+            if not text:
+                yield {"type": "lean_miss"}
+                return
+            pending.append(("assistant", [{"type": "text", "text": text}], text))
+            await flush()
+            yield {"type": "done", "reply": Reply(text=text, escalated=False, tools_used=[])}
+            return
 
         try:
             for _ in range(MAX_TOOL_ROUNDS):
@@ -219,6 +275,19 @@ class Orchestrator:
                 # trains the model out of parallel tool calls.
                 messages.append({"role": "user", "content": results})
                 pending.append(("user", results, None))
+
+                # On our own voice line a booking that went through is confirmed
+                # from the tool's own result, without a second model round: that
+                # round took ~2s while the caller waited after "notez
+                # programarea" (12 Oct, text probe: 5.3s to the confirmation).
+                if self._lean_model and len(tool_blocks) == 1 and tool_blocks[0].name == BOOK:
+                    said = _confirmation(dict(tool_blocks[0].input), seen.get(f"{BOOK}:{sorted(dict(tool_blocks[0].input).items())}"), kb)
+                    if said:
+                        pending.append(("assistant", [{"type": "text", "text": said}], said))
+                        await flush()
+                        yield {"type": "text", "delta": said}
+                        yield {"type": "done", "reply": Reply(text=said, escalated=dispatcher.escalated, tools_used=tools_used)}
+                        return
         except asyncio.CancelledError:
             # The caller gave up on this turn before it finished — on the phone,
             # because they kept talking and Vapi cancelled its speculative
@@ -257,12 +326,68 @@ class Orchestrator:
             system, tools = build_system_prompt(kb, channel), build_tools(kb)
             if lean:
                 free = await self._lean_free_slots(ctx, kb, max_age=LEAN_SLOTS_TTL / 4)
+                if self._lean_model:
+                    # Another model answers lean turns: keep its connection open
+                    # (the first turn of a call waited ~1.9s, the next ~0.8s).
+                    await self._warm_lean_llm()
+                    return
                 system, tools = [*system, lean_rule(free)], []
             params = self._params(ctx, system, tools, [{"role": "user", "content": "."}])
             params["max_tokens"] = 0
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
+
+    async def _warm_lean_llm(self) -> None:
+        from livekit.agents import llm as lk_llm
+        from livekit.agents.inference import LLM as InferenceLLM
+
+        if self._lean_llm is None:
+            self._lean_llm = InferenceLLM(model=self._lean_model)
+        now = asyncio.get_running_loop().time()
+        if now - getattr(self, "_lean_warmed_at", -1e9) < 20:
+            return
+        self._lean_warmed_at = now
+        chat = lk_llm.ChatContext()
+        chat.add_message(role="user", content="Răspunde doar: da")
+        try:
+            async with self._lean_llm.chat(chat_ctx=chat) as stream:
+                async for _ in stream:
+                    break
+        except Exception:
+            logger.debug("lean warm-up failed", exc_info=True)
+
+    async def _lean_book(self, ctx, kb, dispatcher, line: str, pending, flush, tools_used):
+        """Book what the lean model wrote after LEAN_BOOK, through the same tool.
+
+        12 Oct, text probe: the name given, Claude took 5.6s to the
+        confirmation (it checked the diary again, then booked). The fast
+        model writes the booking; `book_appointment` checks the time and
+        writes it; she confirms from its result. Anything off goes back to
+        Claude with the tools (`lean_miss`).
+        """
+        try:
+            start, end = line.index("{"), line.rindex("}") + 1
+            args = json.loads(line[start:end])
+            assert args.get("starts_at") and args.get("customer_name")
+        except (ValueError, AssertionError):
+            logger.warning("lean booking line unreadable: %r", line[:200])
+            yield {"type": "lean_miss"}
+            return
+        args = {k: v for k, v in args.items() if k in ("starts_at", "service", "staff", "customer_name") and v}
+        tools_used.append(BOOK)
+        yield {"type": "tool", "name": BOOK}
+        payload = await dispatcher.dispatch(BOOK, args)
+        said = _confirmation(args, payload, kb)
+        if not said:
+            logger.info("lean booking not made (%s); asking Claude", payload[:200] if isinstance(payload, str) else payload)
+            yield {"type": "lean_miss"}
+            return
+        self._free_slots.pop(ctx.business_id, None)
+        pending.append(("assistant", [{"type": "text", "text": said}], said))
+        await flush()
+        yield {"type": "text", "delta": said}
+        yield {"type": "done", "reply": Reply(text=said, escalated=False, tools_used=list(tools_used))}
 
     async def _lean_free_slots(self, ctx: ChannelContext, kb, max_age: float = LEAN_SLOTS_TTL) -> str | None:
         """The next free times, as lines the model can read; None if unknown."""
@@ -372,16 +497,78 @@ def _only_heard(history: list[dict[str, Any]], heard: list[str]) -> list[dict[st
     return out
 
 
+async def _lean_stream(model, system: list[dict], messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+    """A lean turn's text from a LiveKit Inference model, history as plain text.
+
+    Imported here, lazily: only the voice line's process has livekit-agents.
+    Tool blocks are left out of the history; their outcome is in the text
+    of the turns that followed them.
+    """
+    from livekit.agents import llm as lk_llm
+
+    chat = lk_llm.ChatContext()
+    chat.add_message(role="system", content="\n\n".join(b["text"] for b in system))
+    for m in messages:
+        content = m["content"]
+        if isinstance(content, list):
+            content = "\n".join(
+                (b.get("text") if isinstance(b, dict) else getattr(b, "text", None)) or ""
+                for b in content
+                if (b.get("type") if isinstance(b, dict) else getattr(b, "type", None)) == "text"
+            )
+        if content and content.strip():
+            chat.add_message(role=m["role"], content=content)
+    async with model.chat(chat_ctx=chat) as stream:
+        async for chunk in stream:
+            if chunk.delta and chunk.delta.content:
+                yield chunk.delta.content
+
+
+_MONTHS_RO = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"]
+
+
 def _render_free(data: dict[str, Any]) -> str | None:
+    """Free times per day and per colleague: "marți 13 octombrie: Dr. Ionescu 09:00–10:30, 13:00–17:00".
+
+    One line per day with every colleague's ranges together: in the flat
+    form gpt-5.4-mini offered Dr. Marin at 13:00, a range that was Dr.
+    Ionescu's (12 Oct).
+    """
     lines = []
     for day in data.get("days") or []:
-        ranges = "; ".join(
-            f"de la {r['from']} până la {r['until']}" + (f" cu {r['staff']}" if r.get("staff") else "")
-            for r in day.get("free") or []
-        )
-        if ranges:
-            lines.append(f"- {day['weekday']} {day['date']}: {ranges}")
+        per_staff: dict[str, list[str]] = {}
+        for r in day.get("free") or []:
+            span = r["from"] if r["from"] == r["until"] else f"{r['from']}–{r['until']}"
+            per_staff.setdefault(r.get("staff") or "oricine", []).append(span)
+        if per_staff:
+            y, m, d = (int(x) for x in day["date"].split("-"))
+            who = "; ".join(f"{staff}: {', '.join(spans)}" for staff, spans in per_staff.items())
+            lines.append(f"- {day['weekday']} {d} {_MONTHS_RO[m - 1]}: {who}")
     return "\n".join(lines) or None
+
+
+def _confirmation(args: dict[str, Any], payload: str | None, kb) -> str | None:
+    """What she says once a booking went through, from the tool's own result."""
+    try:
+        data = json.loads(payload or "{}")
+    except ValueError:
+        return None
+    if data.get("status") != "ok" or not data.get("starts_at"):
+        return None
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    when = datetime.fromisoformat(data["starts_at"]).astimezone(ZoneInfo(kb.timezone))
+    weekday = ["luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"][when.weekday()]
+    service = (args.get("service") or "").strip()
+    staff = data.get("staff_name")
+    name = (args.get("customer_name") or "").strip()
+    parts = [f"Gata, v-am programat{(' la ' + service.lower()) if service else ''} {weekday}, {when.day} {_MONTHS_RO[when.month - 1]}, la {when:%H:%M}"]
+    if staff:
+        parts.append(f"cu {staff}")
+    if name:
+        parts.append(f"pe numele {name}")
+    return ", ".join(parts) + ". Mai aveți alte întrebări?"
 
 
 def _extract_text(response: Any) -> str:

@@ -300,6 +300,9 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
 #: What the model answers, alone, on the lean path (no tools offered) when the
 #: turn needs one after all. The channel then asks again with the tools.
 LEAN_ESCAPE = "[VERIFIC]"
+#: What the lean model writes, alone, when it has everything for a booking:
+#: the marker, then one line of JSON. The channel books it through the tool.
+LEAN_BOOK = "[PROGRAMEAZĂ]"
 
 
 def lean_rule(free_slots: str | None = None) -> dict:
@@ -334,9 +337,18 @@ def lean_rule(free_slots: str | None = None) -> dict:
     return {
         "type": "text",
         "text": (
-            "Pentru această replică nu ai unelte la îndemână. Dacă trebuie să faci efectiv "
-            "o programare (clientul a ales deja ora sau îți dă numele), s-o muți sau s-o "
-            "anulezi, să chemi un coleg sau să cauți în documentele afacerii, scrie doar "
+            "Pentru această replică nu ai unelte la îndemână. Dacă clientul a ales o oră și "
+            "nu ți-a spus încă numele, întreabă-l simplu „Pe ce nume fac programarea?”, fără să mai verifici. "
+            + (
+                "Când ai ora aleasă dintr-o zi a listei de mai jos și numele complet al clientului, "
+                f"nu răspunde cu text: scrie doar {LEAN_BOOK} urmat, pe același rând, de JSON-ul "
+                '{"starts_at": "AAAA-LL-ZZTHH:MM", "service": "<serviciul, implicit Consultație>", '
+                '"staff": "<colegul ales, exact ca în listă>", "customer_name": "<numele complet>"}. '
+                if free_slots
+                else ""
+            )
+            + "Dacă trebuie să muți sau să anulezi o programare, să chemi un coleg, să programezi în "
+            "afara listei sau să cauți în documentele afacerii, scrie doar "
             f"{LEAN_ESCAPE} și nimic altceva. "
             + ("" if free_slots else f"La fel dacă cere ore libere: {LEAN_ESCAPE}. ")
             + "Altfel răspunde normal, din datele de mai sus."
