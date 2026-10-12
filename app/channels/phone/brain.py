@@ -31,6 +31,8 @@ from typing import Any, AsyncIterator
 from app.channels.voice.llm import (
     _CANCEL_WORDS,
     _CLOSING_ASKED,
+    _YES,
+    FILLERS,
     _GREETINGS,
     _OPEN_QUESTIONS,
     ANYTHING_ELSE_QUESTIONS,
@@ -88,22 +90,37 @@ FIRST_CLAUSE = 30
 
 
 def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
-    """A turn the model can answer from its prompt alone: the hours, a price.
+    """A turn the model can answer in one fast round, without the tools.
 
-    Asked without the tools, its first word comes ~0.7s sooner (12 Oct). Not
-    a turn that goes to the diary or cancels, and not an answer to a question
-    of ours, which is how a booking goes on ("Joi." to "Ce zi vă convine?").
-    The model can still say it needs the tools (`lean_miss`), at the cost of
-    the time it took to say so.
+    Asked without the tools, its first word comes ~0.7s sooner (12 Oct), and
+    the lean round now carries the diary's next free times, so "aveți loc
+    mâine?" is answered there too: with the tools it took two rounds, 4.3s to
+    the answer, on his first real call. With the tools still: a cancellation,
+    and a turn that goes on a booking (a time picked, a yes, a name, given in
+    answer to a question of ours). The model can always say it needs them
+    (`lean_miss`), at the cost of the time it took to say so.
     """
-    if filler:
-        return False
     t = " " + " ".join(re.sub(r"[^\w\s-]", " ", text.lower()).split()) + " "
-    if needs_diary(t) or any(w in t for w in _CANCEL_WORDS):
+    picks_time = bool(re.search(r"\b(la|ora|de la)\s+\d", t)) and not set(t.split()) & _YES
+    if filler and filler not in FILLERS["lookup"] and not (picks_time and filler in _ACKS_SAID):
+        return False
+    if any(w in t for w in _CANCEL_WORDS):
         return False
     low = asked_before.lower()
     answering = asked_before.rstrip().endswith("?") and not any(q in low for q in _OPEN_QUESTIONS + _CLOSING_ASKED)
-    return not answering
+    if not answering:
+        return True
+    # A time picked from the free times read out ("La 15:00.") is answered
+    # by asking the name, which needs no tool: with the tools it took 5.3s
+    # (12 Oct, text probe). A yes or a name goes on to the booking itself.
+    if picks_time:
+        return True
+    if set(t.split()) & _YES:
+        return False
+    # A question of the caller's own is not an answer to hers: "Și ce prețuri
+    # aveți?" after "Doriți o programare?" went the slow way (12 Oct).
+    asks = "?" in text or t.split()[:1] in (["cât"], ["cat"], ["ce"], ["care"], ["unde"], ["când"], ["cand"], ["cum"], ["aveți"], ["aveti"])
+    return bool(needs_diary(t)) or bool(asks)
 
 
 #: A turn that is only a greeting ("Bună ziua.") waits this long before it is

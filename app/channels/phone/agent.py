@@ -53,6 +53,7 @@ from livekit.agents import (
     llm,
     room_io,
 )
+from livekit.agents.inference import stt as inference_stt
 from livekit.agents.types import FlushSentinel
 from livekit.plugins import silero
 
@@ -123,7 +124,7 @@ class ReceptioAgent(Agent):
             yield FlushSentinel() if piece is FLUSH else piece
 
 
-def _stt(line: Line):
+def _stt(line: Line, vad):
     if settings.phone_stt == "soniox" and settings.soniox_api_key:
         from livekit.plugins import soniox
 
@@ -161,7 +162,20 @@ def _stt(line: Line):
     # complete by the time the caller stops (+0.06s), and LiveKit ends the turn
     # on that interim text; its final text came 1.7s later, Speechmatics' at
     # 0.8–1.2s. Both heard all four right ("după la amiază" aside).
-    return inference.STT(model="deepgram/nova-3", language="ro", extra_kwargs={"endpointing": 25, "interim_results": True})
+    #
+    # Finalized on our own VAD's end of speech, not on Deepgram's silence: on
+    # his first real call (12 Oct) "La 11." came back only when he hung up,
+    # 10s later, with no interim text either. The line's background noise
+    # never read as silence to Deepgram; the "session.finalize" LiveKit sends
+    # at the end of a stream returned it in 30 ms. LiveKit only allows this
+    # for Speechmatics; the gateway honours it for Deepgram too.
+    inference_stt._resolve_vad_for_model = lambda model, v: v
+    return inference.STT(
+        model="deepgram/nova-3",
+        language="ro",
+        extra_kwargs={"endpointing": 25, "interim_results": True},
+        vad=vad,
+    )
 
 
 def _tts():
@@ -217,6 +231,8 @@ VAD_SILENCE = 0.35
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE)
+    # A second one, inside the transcriber: it finalizes on the end of speech.
+    proc.userdata["stt_vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE)
 
 
 server = AgentServer(
@@ -262,7 +278,7 @@ async def answer(ctx: JobContext) -> None:
     brain = Brain(orchestrator, business_id, call_id, caller, line.replacements)
 
     session = AgentSession(
-        stt=_stt(line),
+        stt=_stt(line, ctx.proc.userdata["stt_vad"]),
         tts=_tts(),
         vad=ctx.proc.userdata["vad"],
         llm=_Orchestrated(),

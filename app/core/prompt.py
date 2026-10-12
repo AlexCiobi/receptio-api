@@ -302,7 +302,7 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
 LEAN_ESCAPE = "[VERIFIC]"
 
 
-def lean_rule() -> dict:
+def lean_rule(free_slots: str | None = None) -> dict:
     """The extra system block for a turn asked without tools.
 
     12 Oct, our own voice line: with the four tools in the request, Haiku's
@@ -311,13 +311,35 @@ def lean_rule() -> dict:
     prices and the address are asked without tools, and the model says this
     marker when the turn needs the diary, a booking, a cancellation, a
     colleague or the documents — and nothing else.
+
+    `free_slots` is the diary's next free times, read moments ago by the
+    channel: with it, "aveți loc mâine?" is answered in that one fast round.
+    A diary question took two rounds with the tools, 4.3s to the answer (his
+    first real call, 12 Oct). Booking still goes through the tool, which
+    checks the time again.
     """
+    diary = ""
+    if free_slots:
+        diary = (
+            "\n\nOrele libere din agendă, citite acum câteva secunde (pentru o consultație; "
+            "ore de început din 30 în 30 de minute, între «de la» și «până la» inclusiv):\n"
+            f"{free_slots}\n"
+            "Lista asta ESTE verificarea cu unealta, făcută chiar acum: regula de a verifica "
+            "disponibilitatea cu unealta e îndeplinită pentru zilele din listă. Când clientul "
+            "întreabă de ore libere sau vrea o programare în zilele astea, răspunde direct din "
+            "listă: propune una sau două ore potrivite cu ce a cerut, cu numele colegului, și "
+            "întreabă care îi convine. "
+            f"Doar pentru alt serviciu decât consultația sau pentru alte zile decât cele din listă scrie {LEAN_ESCAPE}."
+        )
     return {
         "type": "text",
         "text": (
-            "Pentru această replică nu ai unelte la îndemână. Dacă răspunsul cere "
-            "agenda (ore libere), o programare nouă, mutarea sau anularea uneia, un "
-            "coleg sau căutarea în documentele afacerii, scrie doar "
-            f"{LEAN_ESCAPE} și nimic altceva. Altfel răspunde normal, din datele de mai sus."
+            "Pentru această replică nu ai unelte la îndemână. Dacă trebuie să faci efectiv "
+            "o programare (clientul a ales deja ora sau îți dă numele), s-o muți sau s-o "
+            "anulezi, să chemi un coleg sau să cauți în documentele afacerii, scrie doar "
+            f"{LEAN_ESCAPE} și nimic altceva. "
+            + ("" if free_slots else f"La fel dacă cere ore libere: {LEAN_ESCAPE}. ")
+            + "Altfel răspunde normal, din datele de mai sus."
+            + diary
         ),
     }

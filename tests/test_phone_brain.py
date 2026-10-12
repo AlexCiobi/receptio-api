@@ -170,9 +170,14 @@ async def test_the_hours_are_asked_without_tools_and_the_diary_with_them() -> No
     orch = _Orchestrator(_text("Suntem deschiși de luni până vineri."))
     await _say(_brain(orch), [{"role": "assistant", "content": GREETING}, {"role": "user", "content": "Care e programul dumneavoastră?"}])
     await _say(_brain(orch), [{"role": "assistant", "content": GREETING}, {"role": "user", "content": "Aveți loc liber mâine după-amiază?"}])
-    # An answer to a question of ours goes on a booking: with the tools.
-    await _say(_brain(orch), [{"role": "assistant", "content": "Ce zi vă convine?"}, {"role": "user", "content": "Joi dacă se poate"}])
-    assert orch.leans == [True, False, False]
+    # Picking a time is answered by asking the name: lean. Asking for another
+    # day is the diary again: lean, from the free times it carries.
+    await _say(_brain(orch), [{"role": "assistant", "content": "Avem marți la 9:00 sau la 11:00. Care vă convine?"}, {"role": "user", "content": "La 11."}])
+    await _say(_brain(orch), [{"role": "assistant", "content": "Avem azi la 18:00. Vă convine?"}, {"role": "user", "content": "Nu, nu-mi convine, vreau mâine marți."}])
+    await _say(_brain(orch), [{"role": "assistant", "content": "Vreți să anulați programarea?"}, {"role": "user", "content": "Da, vreau să anulez."}])
+    await _say(_brain(orch), [{"role": "assistant", "content": "Doriți să faceți o programare?"}, {"role": "user", "content": "Și ce prețuri aveți?"}])
+    await _say(_brain(orch), [{"role": "assistant", "content": "Pe ce nume fac programarea?"}, {"role": "user", "content": "Alexandru Ciobanu"}])
+    assert orch.leans == [True, True, True, True, False, True, False]
 
 
 @pytest.mark.anyio

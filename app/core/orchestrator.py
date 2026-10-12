@@ -8,6 +8,7 @@ all three. `tests/test_channel_isolation.py` enforces that structurally.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any, AsyncIterator
 
@@ -16,7 +17,7 @@ from anthropic import AsyncAnthropic
 from app.config import settings
 from app.core.deps import Dependencies
 from app.core.prompt import LEAN_ESCAPE, build_system_prompt, lean_rule
-from app.core.tools import ToolDispatcher, build_tools
+from app.core.tools import BOOK, CANCEL, FIND_SLOTS, ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,11 @@ logger = logging.getLogger(__name__)
 #: silently returned empty text on a second, so a booking that needed a
 #: availability check *and* a confirmation could not complete.
 MAX_TOOL_ROUNDS = 6
+
+#: How long the diary's free times read for a lean turn stay good. The voice
+#: line's keep-warm loop reads them every few seconds; a booking made through
+#: this orchestrator drops them at once.
+LEAN_SLOTS_TTL = 20.0
 
 #: Output ceiling per channel. Voice replies are spoken, so they must be short.
 _MAX_TOKENS = {"voice": 300, "whatsapp": 700, "web": 900}
@@ -38,6 +44,8 @@ class Orchestrator:
         #: Read-only access for adapters that need the same tools (voice).
         self.deps = deps
         self._client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+        #: business id -> (read at, free times as text), for lean turns.
+        self._free_slots: dict[str, tuple[float, str | None]] = {}
 
     async def respond(self, ctx: ChannelContext, user_text: str) -> Reply:
         """Produce the reply for one inbound message on any channel."""
@@ -87,7 +95,14 @@ class Orchestrator:
         system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
         if lean:
-            system, tools = [*system, lean_rule()], []
+            started = asyncio.get_running_loop().time()
+            free = await self._lean_free_slots(ctx, kb)
+            logger.info(
+                "lean turn: free slots %s in %.2fs",
+                "known" if free else "unknown",
+                asyncio.get_running_loop().time() - started,
+            )
+            system, tools = [*system, lean_rule(free)], []
 
         dispatcher = ToolDispatcher(
             ctx=ctx,
@@ -111,6 +126,7 @@ class Orchestrator:
                                 head += delta
                                 start = head.lstrip()
                                 if start.startswith(LEAN_ESCAPE):
+                                    logger.info("lean miss for %r", user_text[:80])
                                     yield {"type": "lean_miss"}
                                     return
                                 if LEAN_ESCAPE.startswith(start):
@@ -150,6 +166,12 @@ class Orchestrator:
                     )
                 elif response.stop_reason != "tool_use":
                     text = _extract_text(response)
+                    if lean and not text:
+                        # Nothing said (thinking ran out the tokens, or it
+                        # had nothing without a tool): ask again with them.
+                        logger.warning("lean turn produced no text (stop=%s)", response.stop_reason)
+                        yield {"type": "lean_miss"}
+                        return
                     pending.append(("assistant", response.content, text))
                     await flush()
                     if not text:
@@ -182,6 +204,8 @@ class Orchestrator:
                         tools_used.append(block.name)
                         yield {"type": "tool", "name": block.name}
                         payload = await dispatcher.dispatch(block.name, dict(block.input))
+                        if block.name in (BOOK, CANCEL):
+                            self._free_slots.pop(ctx.business_id, None)
                         seen[signature] = payload
                     results.append(
                         {
@@ -232,19 +256,46 @@ class Orchestrator:
             ctx = ChannelContext(business_id=business_id, channel=channel, conversation_key="warm")
             system, tools = build_system_prompt(kb, channel), build_tools(kb)
             if lean:
-                system, tools = [*system, lean_rule()], []
+                free = await self._lean_free_slots(ctx, kb, max_age=LEAN_SLOTS_TTL / 4)
+                system, tools = [*system, lean_rule(free)], []
             params = self._params(ctx, system, tools, [{"role": "user", "content": "."}])
             params["max_tokens"] = 0
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
 
+    async def _lean_free_slots(self, ctx: ChannelContext, kb, max_age: float = LEAN_SLOTS_TTL) -> str | None:
+        """The next free times, as lines the model can read; None if unknown."""
+        loop = asyncio.get_running_loop()
+        hit = self._free_slots.get(ctx.business_id)
+        if hit and loop.time() - hit[0] < max_age:
+            return hit[1]
+        try:
+            dispatcher = ToolDispatcher(
+                ctx=ctx,
+                kb=kb,
+                booking=self._deps.booking,
+                search=self._deps.retrieval.search,
+                ensure_contact=lambda name, phone: self._deps.contacts.ensure(ctx, name, phone),
+            )
+            data = json.loads(await dispatcher.dispatch(FIND_SLOTS, {}))
+            text = _render_free(data) if data.get("status") == "ok" else None
+        except Exception:
+            logger.warning("could not read free slots for %s", ctx.business_id, exc_info=True)
+            text = None
+        self._free_slots[ctx.business_id] = (loop.time(), text)
+        return text
+
     def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
         if not tools:
+            model = settings.model_for(ctx.channel)
             return dict(
-                model=settings.model_for(ctx.channel),
+                model=model,
                 max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
-                thinking={"type": "adaptive"},
+                # A lean turn reads its answer off the prompt. With the free
+                # times in it, adaptive thinking spent all 300 tokens thinking
+                # and said nothing, twice out of three (12 Oct).
+                thinking={"type": "disabled"} if "haiku" in model else {"type": "adaptive"},
                 output_config={"effort": settings.effort_for(ctx.channel)},
                 system=system,
                 messages=messages,
@@ -319,6 +370,18 @@ def _only_heard(history: list[dict[str, Any]], heard: list[str]) -> list[dict[st
         group.append(m)
     close()
     return out
+
+
+def _render_free(data: dict[str, Any]) -> str | None:
+    lines = []
+    for day in data.get("days") or []:
+        ranges = "; ".join(
+            f"de la {r['from']} până la {r['until']}" + (f" cu {r['staff']}" if r.get("staff") else "")
+            for r in day.get("free") or []
+        )
+        if ranges:
+            lines.append(f"- {day['weekday']} {day['date']}: {ranges}")
+    return "\n".join(lines) or None
 
 
 def _extract_text(response: Any) -> str:
