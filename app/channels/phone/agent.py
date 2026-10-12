@@ -185,15 +185,28 @@ def _tts():
     return inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")
 
 
+def e164(number: str | None) -> str | None:
+    """"+12402518147" whatever LiveKit hands over.
+
+    The first real call (12 Oct) came in with `sip.trunkPhoneNumber` =
+    "12402518147", no plus; the lookup missed, the agent hung up, and the
+    caller heard "the number is busy".
+    """
+    if not number:
+        return None
+    digits = "".join(ch for ch in number if ch.isdigit())
+    return f"+{digits}" if digits else None
+
+
 def _dialled(participant: rtc.RemoteParticipant, metadata: str) -> str | None:
     """The number the caller dialled; a test caller names it in the job metadata."""
     number = participant.attributes.get("sip.trunkPhoneNumber")
-    if number:
-        return number
-    try:
-        return (json.loads(metadata or "{}") or {}).get("number")
-    except ValueError:
-        return None
+    if not number:
+        try:
+            number = (json.loads(metadata or "{}") or {}).get("number")
+        except ValueError:
+            number = None
+    return e164(number)
 
 
 #: Without Soniox's semantic endpointing the end of the caller's turn is a
@@ -222,7 +235,7 @@ async def answer(ctx: JobContext) -> None:
     t0 = time.monotonic()
     await asyncio.gather(ctx.connect(), db.connect())
     participant = await ctx.wait_for_participant()
-    caller = participant.attributes.get("sip.phoneNumber")
+    caller = e164(participant.attributes.get("sip.phoneNumber"))
     number = _dialled(participant, ctx.job.metadata)
     businesses = BusinessRepo()
     business = await businesses.by_own_voice_number(number) if number else None
