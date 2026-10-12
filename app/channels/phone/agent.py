@@ -1,0 +1,388 @@
+"""Our own voice line: a LiveKit agent answering calls, no Vapi in the path.
+
+Run it with the phone virtualenv (requirements-phone.txt):
+
+    .venv-phone/bin/python -m app.channels.phone.agent dev
+
+It connects out to LiveKit Cloud and waits; there is no public URL to
+expose. A call on the business's `own_voice_number` comes in over LiveKit's
+SIP, LiveKit opens a room for it and dispatches this agent there. The agent
+transcribes with Soniox (EU), answers through the same orchestrator as every
+other channel (`brain.py`), and speaks through LiveKit's TTS.
+
+Why a line of our own (12 Oct): on Vapi, direct answers reached his phone in
+3.5–4.2s; a competitor answers in 1.7–3.1s. Vapi runs in us-west-2 and
+called our brain in Frankfurt on every turn, decided the end of the caller's
+turn itself, and held text at the voice. The Vapi line is kept as it was
+(git tag `vapi-final-2026-10-11`, still live on +1 219 285 7454).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import random
+import time
+from typing import Any, AsyncIterable
+
+from dotenv import load_dotenv
+
+# LiveKit and its plugins read their keys from the environment, not from
+# our settings object: the same .env the API uses.
+load_dotenv()
+
+# The python.org build of Python on the Mac ships without root certificates;
+# LiveKit's HTTP and WebSocket clients then fail TLS. certifi's bundle,
+# set before aiohttp builds its default context.
+import certifi  # noqa: E402
+
+os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
+from livekit import api, rtc  # noqa: E402
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    JobProcess,
+    ModelSettings,
+    cli,
+    inference,
+    llm,
+    room_io,
+)
+from livekit.agents.types import FlushSentinel
+from livekit.plugins import silero
+
+from app import db
+from app.channels.phone.brain import FLUSH, Brain
+from app.channels.voice.llm import SIGN_OFF, STILL_THERE
+from app.config import settings
+from app.core.deps import Dependencies
+from app.core.orchestrator import Orchestrator
+from app.models.conversation import Channel
+from app.repos import (
+    BusinessRepo,
+    CallRepo,
+    ContactRepo,
+    ConversationRepo,
+    InternalBooking,
+    KnowledgeBaseRepo,
+    RetrievalRepo,
+)
+from app.voice.line import Line, line_for
+
+logger = logging.getLogger("receptio.phone")
+
+#: How often the model is warmed during a call; see `keep_warm` in the Vapi
+#: router: a request more than ~6s after the last one waited 0.8s longer.
+KEEP_WARM_EVERY = 3.0
+#: Silence: she asks after 8s, signs off after the next quiet spell, and the
+#: third ends the call (~30s in all, as on the Vapi line).
+AWAY_AFTER = 8.0
+
+
+class _Orchestrated(llm.LLM):
+    """Stands where LiveKit expects a model. Never called: `llm_node` answers."""
+
+    @property
+    def model(self) -> str:
+        return settings.voice_model
+
+    @property
+    def provider(self) -> str:
+        return "receptio"
+
+    def chat(self, **kwargs: Any) -> llm.LLMStream:  # pragma: no cover
+        raise NotImplementedError("the receptionist answers in ReceptioAgent.llm_node")
+
+
+def _messages(chat_ctx: llm.ChatContext) -> list[dict[str, Any]]:
+    """LiveKit's chat context in the shape the Vapi-line rules read."""
+    out = []
+    for item in chat_ctx.items:
+        if getattr(item, "type", None) != "message" or item.role not in ("user", "assistant"):
+            continue
+        text = (item.text_content or "").strip()
+        if text:
+            out.append({"role": item.role, "content": text})
+    return out
+
+
+class ReceptioAgent(Agent):
+    def __init__(self, brain: Brain) -> None:
+        super().__init__(instructions="Recepționer. Răspunsurile vin din orchestrator.")
+        self.brain = brain
+
+    async def llm_node(
+        self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
+    ) -> AsyncIterable[str | FlushSentinel]:
+        async for piece in self.brain.reply(_messages(chat_ctx)):
+            yield FlushSentinel() if piece is FLUSH else piece
+
+
+def _stt(line: Line):
+    if settings.phone_stt == "soniox" and settings.soniox_api_key:
+        from livekit.plugins import soniox
+
+        return soniox.STT(
+            api_key=settings.soniox_api_key,
+            # EU endpoint: needs a key from an EU-region Soniox project.
+            base_url="wss://stt-rt.eu.soniox.com/transcribe-websocket",
+            params=soniox.STTOptions(
+                model="stt-rt-v5",
+                language_hints=["ro"],
+                language_hints_strict=True,
+                enable_language_identification=False,
+                sample_rate=16000,
+                context=soniox.ContextObject(
+                    general=[soniox.ContextGeneralItem(key=k, value=v) for k, v in line.context.items()],
+                    terms=line.vocabulary,
+                ),
+                # The Vapi line's settings, reached after real calls: the
+                # low-latency profile, and low sensitivity so a caller who
+                # stammers is not answered mid-sentence. Breaths and
+                # unfinished sentences are held on our side (brain.py).
+                endpoint_latency_adjustment_level=2,
+                endpoint_sensitivity=0.0,
+                max_endpoint_delay_ms=1500,
+            ),
+        )
+    if settings.phone_stt == "speechmatics":
+        return inference.STT(
+            model="speechmatics/enhanced",
+            language="ro",
+            extra_kwargs={"max_delay": 0.7, "max_delay_mode": "flexible"},
+        )
+    # Deepgram Nova-3 through LiveKit's own credit, while Soniox has no funds
+    # (12 Oct). Measured on our four recorded questions: its interim text is
+    # complete by the time the caller stops (+0.06s), and LiveKit ends the turn
+    # on that interim text; its final text came 1.7s later, Speechmatics' at
+    # 0.8–1.2s. Both heard all four right ("după la amiază" aside).
+    return inference.STT(model="deepgram/nova-3", language="ro", extra_kwargs={"endpointing": 25, "interim_results": True})
+
+
+def _tts():
+    if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key:
+        from livekit.plugins import elevenlabs
+
+        return elevenlabs.TTS(
+            api_key=settings.elevenlabs_api_key,
+            voice_id=settings.voice_id,
+            model="eleven_multilingual_v2",
+            language="ro",
+            voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
+        )
+    if settings.cartesia_api_key:
+        # Our own Cartesia key: its free credit, and no gateway in between.
+        # One Cartesia context per reply, so the first clause (brain.py)
+        # is not read as a sentence of its own.
+        from livekit.plugins import cartesia
+
+        return cartesia.TTS(api_key=settings.cartesia_api_key, model="sonic-3", voice=settings.phone_voice, language="ro")
+    return inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")
+
+
+def _dialled(participant: rtc.RemoteParticipant, metadata: str) -> str | None:
+    """The number the caller dialled; a test caller names it in the job metadata."""
+    number = participant.attributes.get("sip.trunkPhoneNumber")
+    if number:
+        return number
+    try:
+        return (json.loads(metadata or "{}") or {}).get("number")
+    except ValueError:
+        return None
+
+
+#: Without Soniox's semantic endpointing the end of the caller's turn is a
+#: silence: this long, plus `endpointing.min_delay`. Unfinished sentences and
+#: hesitations wait longer in brain.py, as on the Vapi line.
+VAD_SILENCE = 0.35
+
+
+def prewarm(proc: JobProcess) -> None:
+    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE)
+
+
+server = AgentServer(
+    setup_fnc=prewarm,
+    # A process kept ready: without it each call waited ~1.3s for one to start
+    # (12 Oct, "no warmed process available"), while the phone rang.
+    num_idle_processes=2,
+    ws_url=settings.livekit_url or None,
+    api_key=settings.livekit_api_key or None,
+    api_secret=settings.livekit_api_secret or None,
+)
+
+
+@server.rtc_session(agent_name=settings.phone_agent_name)
+async def answer(ctx: JobContext) -> None:
+    t0 = time.monotonic()
+    await asyncio.gather(ctx.connect(), db.connect())
+    participant = await ctx.wait_for_participant()
+    caller = participant.attributes.get("sip.phoneNumber")
+    number = _dialled(participant, ctx.job.metadata)
+    businesses = BusinessRepo()
+    business = await businesses.by_own_voice_number(number) if number else None
+    if business is None:
+        logger.warning("phone: no business for number %r (room %s)", number, ctx.room.name)
+        await ctx.api.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+        ctx.shutdown("number not configured")
+        return
+
+    business_id = str(business["id"])
+    conversations = ConversationRepo()
+    kb = KnowledgeBaseRepo()
+    orchestrator = Orchestrator(
+        Dependencies(
+            kb=kb,
+            retrieval=RetrievalRepo(),
+            conversations=conversations,
+            contacts=ContactRepo(),
+            booking=InternalBooking(),
+        )
+    )
+    line = await line_for(business_id, kb)
+    call_id = f"lk:{ctx.room.name}"
+    brain = Brain(orchestrator, business_id, call_id, caller, line.replacements)
+
+    session = AgentSession(
+        stt=_stt(line),
+        tts=_tts(),
+        vad=ctx.proc.userdata["vad"],
+        llm=_Orchestrated(),
+        turn_handling={
+            # Soniox decides that the sentence is over (semantic endpointing),
+            # as it did on the Vapi line; the margin on top is small because
+            # unfinished sentences and hesitations wait in brain.py.
+            "turn_detection": "stt" if settings.phone_stt == "soniox" and settings.soniox_api_key else "vad",
+            "endpointing": {"min_delay": 0.2, "max_delay": 2.5},
+            # She stops when the caller speaks over her, after a real word,
+            # not a cough; a short "da" while she talks does not cut her off.
+            # Plain VAD, and nothing near the edges of her turn is thrown away:
+            # with the adaptive detector's default "backchannel boundary" (1s
+            # at each end of her turn), a question asked as she finished was
+            # dropped as an "aha" and never transcribed, twice in five
+            # simulated calls (12 Oct). Callers do exactly that.
+            "interruption": {
+                "mode": "vad",
+                "min_duration": 0.4,
+                "backchannel_boundary": None,
+                "resume_false_interruption": True,
+                "false_interruption_timeout": 1.5,
+            },
+            "preemptive_generation": {"enabled": True},
+        },
+        user_away_timeout=AWAY_AFTER,
+    )
+
+    hangup = asyncio.Event()
+    away_count = 0
+    stopped_at: float | None = None
+
+    @session.on("user_state_changed")
+    def _user_state(ev) -> None:
+        nonlocal away_count, stopped_at
+        if ev.new_state == "speaking":
+            away_count = 0
+        elif ev.new_state == "listening" and ev.old_state == "speaking":
+            stopped_at = time.monotonic()
+        elif ev.new_state == "away":
+            away_count += 1
+            if away_count == 1:
+                session.say(random.choice(STILL_THERE))
+            elif away_count == 2:
+                session.say(random.choice(SIGN_OFF))
+            else:
+                hangup.set()
+                return
+            session.reset_away_timer()
+
+    @session.on("agent_state_changed")
+    def _agent_state(ev) -> None:
+        nonlocal stopped_at
+        if ev.new_state == "speaking" and stopped_at is not None:
+            logger.info("phone gap call=%s caller-stopped→she-speaks=%.2fs", call_id, time.monotonic() - stopped_at)
+            stopped_at = None
+        # Once her goodbye has been spoken through, not when it was cut off.
+        if ev.old_state == "speaking" and ev.new_state == "listening" and brain.hangup_after:
+            hangup.set()
+
+    @session.on("user_input_transcribed")
+    def _heard(ev) -> None:
+        if ev.is_final:
+            logger.info("phone heard call=%s %r", call_id, ev.transcript)
+
+    @session.on("metrics_collected")
+    def _metrics(ev) -> None:
+        m = ev.metrics
+        kind = type(m).__name__
+        fields = {k: round(v, 3) for k, v in vars(m).items() if isinstance(v, float) and k in ("ttfb", "end_of_utterance_delay", "transcription_delay", "on_user_turn_completed_delay", "duration")}
+        if fields:
+            logger.info("phone metrics call=%s %s %s", call_id, kind, fields)
+
+    async def record_call() -> None:
+        lines = []
+        for item in session.history.items:
+            if getattr(item, "type", None) == "message" and item.role in ("user", "assistant") and item.text_content:
+                who = "Recepționer" if item.role == "assistant" else "Client"
+                lines.append(f"{who}: {item.text_content}")
+        try:
+            await CallRepo().record(
+                business_id=business_id,
+                vapi_call_id=call_id,
+                from_number=caller,
+                transcript="\n".join(lines) or None,
+                summary=None,
+                outcome="hangup-by-agent" if hangup.is_set() else "caller-hung-up",
+                duration_s=int(time.monotonic() - t0) or None,
+                recording_url=None,
+            )
+        except Exception:
+            logger.exception("phone: could not record call %s", call_id)
+        await db.disconnect()
+
+    ctx.add_shutdown_callback(record_call)
+
+    async def keep_warm() -> None:
+        # Both prompts a turn may use: with the tools and without (brain.wants_lean).
+        while True:
+            await asyncio.gather(
+                orchestrator.warm(business_id, Channel.VOICE),
+                orchestrator.warm(business_id, Channel.VOICE, lean=True),
+            )
+            await asyncio.sleep(KEEP_WARM_EVERY)
+
+    warm = asyncio.create_task(keep_warm())
+    ctx.add_shutdown_callback(lambda: _cancel(warm))
+
+    await session.start(
+        agent=ReceptioAgent(brain),
+        room=ctx.room,
+        room_options=room_io.RoomOptions(
+            audio_input=room_io.AudioInputOptions(sample_rate=16000, frame_size_ms=20),
+            close_on_disconnect=True,
+        ),
+    )
+    await brain.record_greeting(line.greeting)
+    logger.info("phone: answering call=%s business=%s caller=%s ready in %.2fs", call_id, line.name, caller, time.monotonic() - t0)
+    session.say(brain._say(line.greeting), allow_interruptions=False)
+
+    await hangup.wait()
+    await asyncio.sleep(0.4)  # the last syllable leaves the line
+    logger.info("phone: hanging up call=%s", call_id)
+    try:
+        await ctx.api.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+    except Exception:
+        logger.exception("phone: delete_room failed for %s", ctx.room.name)
+    ctx.shutdown("call ended")
+
+
+async def _cancel(task: asyncio.Task) -> None:
+    task.cancel()
+
+
+if __name__ == "__main__":
+    cli.run_app(server)

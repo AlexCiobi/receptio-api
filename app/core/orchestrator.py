@@ -15,7 +15,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import build_system_prompt
+from app.core.prompt import LEAN_ESCAPE, build_system_prompt, lean_rule
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -47,7 +47,7 @@ class Orchestrator:
         raise RuntimeError("stream ended without a reply")  # pragma: no cover
 
     async def respond_stream(
-        self, ctx: ChannelContext, user_text: str
+        self, ctx: ChannelContext, user_text: str, lean: bool = False
     ) -> AsyncIterator[dict[str, Any]]:
         """The same turn, as it happens.
 
@@ -55,6 +55,12 @@ class Orchestrator:
         channel can start speaking the first sentence while the last is still
         being generated; `{"type": "tool", "name": str}` when a tool runs; and
         finally `{"type": "done", "reply": Reply}`. `respond` is this, drained.
+
+        `lean` asks without the tools, for a voice turn that should not need
+        them (the hours, a price): the first word comes ~0.7s sooner. If the
+        model answers `LEAN_ESCAPE` instead, the turn yields `{"type":
+        "lean_miss"}`, writes nothing, and the channel asks again without
+        `lean`. Off by default; only our own voice line turns it on.
         """
         store = self._deps.conversations
         # The KB and the history do not depend on each other: one round trip,
@@ -80,6 +86,8 @@ class Orchestrator:
 
         system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
+        if lean:
+            system, tools = [*system, lean_rule()], []
 
         dispatcher = ToolDispatcher(
             ctx=ctx,
@@ -96,8 +104,24 @@ class Orchestrator:
             for _ in range(MAX_TOOL_ROUNDS):
                 try:
                     async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
+                        head = "" if lean else None
                         async for delta in stream.text_stream:
+                            if head is not None:
+                                # Held until it cannot be the marker any more.
+                                head += delta
+                                start = head.lstrip()
+                                if start.startswith(LEAN_ESCAPE):
+                                    yield {"type": "lean_miss"}
+                                    return
+                                if LEAN_ESCAPE.startswith(start):
+                                    continue
+                                delta, head = head, None
                             yield {"type": "text", "delta": delta}
+                        if head:
+                            if head.strip().startswith(LEAN_ESCAPE[: len(head.strip())]) and head.strip():
+                                yield {"type": "lean_miss"}
+                                return
+                            yield {"type": "text", "delta": head}
                         response = await stream.get_final_message()
                 except Exception:
                     # The model call failed — a 400 for a malformed history, a
@@ -191,7 +215,7 @@ class Orchestrator:
         yield {"type": "text", "delta": text}
         yield {"type": "done", "reply": Reply(text=text, escalated=True, tools_used=tools_used)}
 
-    async def warm(self, business_id: str, channel: Channel) -> None:
+    async def warm(self, business_id: str, channel: Channel, lean: bool = False) -> None:
         """Pay a turn's fixed costs before the caller has finished speaking.
 
         The Knowledge Base read fills the fifteen-second cache, and a model
@@ -206,13 +230,25 @@ class Orchestrator:
         try:
             kb = await self._deps.kb.get(business_id)
             ctx = ChannelContext(business_id=business_id, channel=channel, conversation_key="warm")
-            params = self._params(ctx, build_system_prompt(kb, channel), build_tools(kb), [{"role": "user", "content": "."}])
+            system, tools = build_system_prompt(kb, channel), build_tools(kb)
+            if lean:
+                system, tools = [*system, lean_rule()], []
+            params = self._params(ctx, system, tools, [{"role": "user", "content": "."}])
             params["max_tokens"] = 0
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
 
     def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
+        if not tools:
+            return dict(
+                model=settings.model_for(ctx.channel),
+                max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
+                thinking={"type": "adaptive"},
+                output_config={"effort": settings.effort_for(ctx.channel)},
+                system=system,
+                messages=messages,
+            )
         return dict(
             model=settings.model_for(ctx.channel),
             max_tokens=_MAX_TOKENS.get(ctx.channel, 700),

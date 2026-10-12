@@ -295,3 +295,29 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
         {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": volatile},
     ]
+
+
+#: What the model answers, alone, on the lean path (no tools offered) when the
+#: turn needs one after all. The channel then asks again with the tools.
+LEAN_ESCAPE = "[VERIFIC]"
+
+
+def lean_rule() -> dict:
+    """The extra system block for a turn asked without tools.
+
+    12 Oct, our own voice line: with the four tools in the request, Haiku's
+    first word came at a median 1.52s from the Mac; without them, 0.79s, the
+    same prompt otherwise (tool_choice "none" still 1.22s). So the hours, the
+    prices and the address are asked without tools, and the model says this
+    marker when the turn needs the diary, a booking, a cancellation, a
+    colleague or the documents — and nothing else.
+    """
+    return {
+        "type": "text",
+        "text": (
+            "Pentru această replică nu ai unelte la îndemână. Dacă răspunsul cere "
+            "agenda (ore libere), o programare nouă, mutarea sau anularea uneia, un "
+            "coleg sau căutarea în documentele afacerii, scrie doar "
+            f"{LEAN_ESCAPE} și nimic altceva. Altfel răspunde normal, din datele de mai sus."
+        ),
+    }

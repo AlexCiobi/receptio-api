@@ -48,6 +48,13 @@ class BusinessRepo:
             number,
         )
 
+    async def by_own_voice_number(self, number: str):
+        """Route a call on our own voice line (LiveKit, not Vapi) by the number dialled."""
+        return await db.fetchrow(
+            "select id, slug, name from businesses where own_voice_number = $1",
+            number,
+        )
+
     async def by_widget_key(self, key: str):
         return await db.fetchrow(
             "select id, slug, name from businesses where widget_key = $1", key

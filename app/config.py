@@ -42,6 +42,27 @@ class Settings(BaseSettings):
     #: voice reading Romanian. Synthesised on Vapi's own ElevenLabs key.
     voice_id: str = "gbLy9ep70G3JW53cTzFC"
 
+    # --- voice, our own agent (app/channels/phone, LiveKit) ---
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+    soniox_api_key: str = ""
+    #: The transcriber: "soniox" (our own key, EU endpoint, the one that
+    #: hears Romanian right on the Vapi line) or "deepgram" (Nova-3 through
+    #: LiveKit's own credit, for when there is no Soniox key).
+    phone_stt: str = "soniox"
+    #: The voice: "cartesia" (Sonic 3 in Romanian through LiveKit's credit)
+    #: until ElevenLabs is available, then "elevenlabs" with `voice_id`.
+    phone_tts: str = "cartesia"
+    #: The Cartesia voice when `phone_tts` is "cartesia": "Andrada", the one
+    #: female ro-RO voice in Cartesia's library on 12 Oct ("clear and
+    #: monotone"). Any other voice can be localized to Romanian in Cartesia.
+    phone_voice: str = "34acfaee-c556-41ee-a5f6-c687fb20357c"
+    cartesia_api_key: str = ""
+    elevenlabs_api_key: str = ""
+    #: The name LiveKit dispatches phone calls to.
+    phone_agent_name: str = "receptio"
+
     # --- messaging fallbacks ---
     twilio_sid: str = ""
     twilio_token: str = ""
