@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     #: The transcriber: "soniox" (our own key, EU endpoint, the one that
     #: hears Romanian right on the Vapi line) or "deepgram" (Nova-3 through
     #: LiveKit's own credit, for when there is no Soniox key).
-    phone_stt: str = "xai"
+    phone_stt: str = "deepgram"
     #: The voice: "cartesia" (Sonic 3 in Romanian through LiveKit's credit)
     #: until ElevenLabs is available, then "elevenlabs" with `voice_id`.
     phone_tts: str = "cartesia"

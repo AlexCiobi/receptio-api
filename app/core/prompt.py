@@ -337,10 +337,23 @@ def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
             f"Doar pentru alt serviciu decât consultația sau pentru alte zile decât cele din listă scrie {LEAN_ESCAPE}."
         )
     held = ""
+    known_name = ""
+    if booked and booked.startswith("CALLER:"):
+        first, _, rest = booked.partition("\n")
+        known_name, booked = first[len("CALLER:"):].strip(), rest.strip() or None
+    if known_name:
+        # 12 Oct, his fifth call: asked for his name, the transcriber made it
+        # "Ciovani", and the call unravelled. He calls from the number on
+        # file; a receptionist with his name on the screen just confirms it.
+        held += (
+            f"\n\nNumărul de pe care se sună e în agendă pe numele „{known_name}”. Pentru programare nu-i "
+            "mai cere numele: confirmă-l scurt („Pe numele "
+            f"{known_name}, da?”) și, dacă spune da, folosește-l în JSON. Dacă spune alt nume, folosește-l pe acela."
+        )
     if booked:
         # 12 Oct, his fifth call: the name came out "Ciovani", he corrected it,
         # and the model booked again, then said nothing had been booked.
-        held = (
+        held += (
             "\n\nProgramările pe care clientul care sună le are deja în agendă (inclusiv cele făcute în "
             f"acest apel):\n{booked}\n"
             "Ține cont de ele în tot ce spui: nu face o programare nouă la o oră pe care o are deja și nu "

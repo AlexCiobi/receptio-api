@@ -320,6 +320,17 @@ def _as_phone(value: str | None) -> str | None:
 
 
 class ContactRepo:
+    async def name_for(self, business_id: str, phone: str | None) -> str | None:
+        """The name on file for this number, if the caller is known."""
+        number = _as_phone(phone)
+        if not number:
+            return None
+        return await db.fetchval(
+            "select name from contacts where business_id = $1 and phone = $2 and name is not null",
+            business_id,
+            number,
+        )
+
     async def upcoming(self, business_id: str, phone: str | None) -> list:
         """The caller's confirmed appointments still ahead, for the voice line to know."""
         number = _as_phone(phone)

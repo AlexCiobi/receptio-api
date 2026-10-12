@@ -347,7 +347,10 @@ class Orchestrator:
         if not ctx.contact_phone:
             return None
         try:
-            rows = await self._deps.contacts.upcoming(ctx.business_id, ctx.contact_phone)
+            rows, name = await asyncio.gather(
+                self._deps.contacts.upcoming(ctx.business_id, ctx.contact_phone),
+                self._deps.contacts.name_for(ctx.business_id, ctx.contact_phone),
+            )
         except Exception:
             logger.warning("could not read the caller's appointments", exc_info=True)
             return None
@@ -364,7 +367,10 @@ class Orchestrator:
                 + (f", cu {r['staff_name']}" if r["staff_name"] else "")
                 + (f", pe numele {r['contact_name']}" if r["contact_name"] else "")
             )
-        return "\n".join(lines) or None
+        known = (
+            f"CALLER:{name}" if name else ""
+        )
+        return "\n".join(([known] if known else []) + lines) or None
 
     async def _lean_rename(self, ctx, line: str, pending, flush):
         """The caller corrected the name on their booking: the contact is renamed, nothing rebooked."""
