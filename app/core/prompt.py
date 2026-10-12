@@ -342,7 +342,7 @@ def lean_rule(free_slots: str | None = None) -> dict:
             + (
                 "Când ai ora aleasă dintr-o zi a listei de mai jos și numele complet al clientului, "
                 f"nu răspunde cu text: scrie doar {LEAN_BOOK} urmat, pe același rând, de JSON-ul "
-                '{"starts_at": "AAAA-LL-ZZTHH:MM", "service": "<serviciul, implicit Consultație>", '
+                '{"starts_at": "AAAA-LL-ZZTHH:MM", "service": "<serviciul cerut de client în conversație, ex. Detartraj; Consultație doar dacă n-a spus altceva>", '
                 '"staff": "<colegul ales, exact ca în listă>", "customer_name": "<numele complet>"}. '
                 if free_slots
                 else ""

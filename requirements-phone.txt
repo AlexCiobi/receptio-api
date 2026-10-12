@@ -3,3 +3,6 @@
 -r requirements.txt
 livekit-agents[soniox,cartesia,silero,elevenlabs]~=1.8.6
 livekit-api>=1.2
+livekit-plugins-google~=1.8.6
+livekit-plugins-noise-cancellation~=0.3
+certifi
