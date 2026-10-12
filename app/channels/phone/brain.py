@@ -71,6 +71,7 @@ from app.channels.voice.llm import (
     strip_greeting_echo,
     wants_time,
 )
+from app.channels.voice.llm import SIGN_OFF, STILL_THERE
 from app.core.orchestrator import Orchestrator
 from app.models.conversation import Channel, ChannelContext
 
@@ -139,6 +140,15 @@ JOINED_GRACE = 0.4
 #: After "Mai aveți alte întrebări?" the caller's question often comes in
 #: pieces; Vapi waited 1.5s here.
 CLOSING_GRACE = 0.8
+
+
+def _last_real_line(messages: list[dict[str, Any]]) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "assistant":
+            text = str(m.get("content") or "").strip()
+            if text and text not in STILL_THERE + SIGN_OFF and not is_ours(text):
+                return text
+    return _last_assistant_text(messages)
 
 
 def joined(messages: list[dict[str, Any]]) -> bool:
@@ -242,7 +252,10 @@ class Brain:
             yield random.choice(THINKING_ACKS)
             return
 
-        asked_before = _last_assistant_text(messages)
+        # Her last real question: "Alo, mă auziți?" between "Pe ce nume fac
+        # programarea?" and the name is not what the name answers (his third
+        # call went the slow way because of it).
+        asked_before = _last_real_line(messages)
 
         if is_farewell(text, asked_before):
             goodbye = closing_goodbye(text)

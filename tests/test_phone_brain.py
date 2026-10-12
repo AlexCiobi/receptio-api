@@ -225,3 +225,16 @@ async def test_one_pause_early_does_not_slow_every_answer_after() -> None:
     await _say(_brain(orch), messages)
     assert asyncio.get_running_loop().time() - t0 < 0.3
     assert brain_module.joined(messages[:3]) and not brain_module.joined(messages)
+
+
+@pytest.mark.anyio
+async def test_a_name_after_still_there_still_answers_the_name_question() -> None:
+    orch = _Orchestrator(_text("Gata."))
+    messages = [
+        {"role": "assistant", "content": "Am înțeles. Pe ce nume fac programarea?"},
+        {"role": "assistant", "content": "Alo, mă auziți?"},
+        {"role": "user", "content": "Alexandru Ciobanu."},
+    ]
+    said = await _say(_brain(orch), messages)
+    assert orch.leans == [True]
+    assert llm.is_ours(said[0])  # "Un moment, notez programarea."

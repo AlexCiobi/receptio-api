@@ -55,7 +55,7 @@ from livekit.agents import (
 )
 from livekit.agents.inference import stt as inference_stt
 from livekit.agents.types import FlushSentinel
-from livekit.plugins import silero
+from livekit.plugins import noise_cancellation, silero
 
 from app import db
 from app.channels.phone.brain import FLUSH, Brain
@@ -112,10 +112,38 @@ def _messages(chat_ctx: llm.ChatContext) -> list[dict[str, Any]]:
     return out
 
 
+#: The longest silence left inside what she says, and before her first word.
+#: His third call (12 Oct): "face pauză foarte mare între propoziții, mai ales
+#: la început" — the recording had 1.2s, 0.5s and 0.8s between the greeting's
+#: sentences; the voice itself leaves ~1s at each full stop.
+MAX_PAUSE = 0.3
+LEAD_SILENCE = 0.05
+SILENT_RMS = 120
+
+
+def _rms(frame: rtc.AudioFrame) -> float:
+    data = frame.data
+    n = len(data)
+    return (sum(x * x for x in data) / n) ** 0.5 if n else 0.0
+
+
 class ReceptioAgent(Agent):
     def __init__(self, brain: Brain) -> None:
         super().__init__(instructions="Recepționer. Răspunsurile vin din orchestrator.")
         self.brain = brain
+
+    async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
+        silent = 0.0
+        started = False
+        async for frame in Agent.default.tts_node(self, text, model_settings):
+            duration = frame.samples_per_channel / frame.sample_rate
+            if _rms(frame) < SILENT_RMS:
+                silent += duration
+                if silent > (MAX_PAUSE if started else LEAD_SILENCE):
+                    continue
+            else:
+                started, silent = True, 0.0
+            yield frame
 
     async def llm_node(
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
@@ -195,7 +223,14 @@ def _tts():
         # is not read as a sentence of its own.
         from livekit.plugins import cartesia
 
-        return cartesia.TTS(api_key=settings.cartesia_api_key, model="sonic-3", voice=settings.phone_voice, language="ro")
+        return cartesia.TTS(
+            api_key=settings.cartesia_api_key,
+            model="sonic-3",
+            voice=settings.phone_voice,
+            language="ro",
+            # A touch quicker: at 1.0 Andrada left ~1s between sentences.
+            speed=1.05,
+        )
     return inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")
 
 
@@ -230,10 +265,22 @@ def _dialled(participant: rtc.RemoteParticipant, metadata: str) -> str | None:
 VAD_SILENCE = 0.45
 
 
+#: Speech probability above which Silero calls it speech (default 0.5). On
+#: his third real call (12 Oct) the line's hiss after his name kept Silero
+#: "speaking" for 14s, so his turn never ended and she asked "Alo, mă
+#: auziți?". Noise cancellation (below) cleans the line first; this is the
+#: second guard.
+VAD_ACTIVATION = 0.6
+
+
+def _vad():
+    return silero.VAD.load(min_silence_duration=VAD_SILENCE, activation_threshold=VAD_ACTIVATION, min_speech_duration=0.1)
+
+
 def prewarm(proc: JobProcess) -> None:
-    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE)
+    proc.userdata["vad"] = _vad()
     # A second one, inside the transcriber: it finalizes on the end of speech.
-    proc.userdata["stt_vad"] = silero.VAD.load(min_silence_duration=VAD_SILENCE)
+    proc.userdata["stt_vad"] = _vad()
 
 
 server = AgentServer(
@@ -398,7 +445,13 @@ async def answer(ctx: JobContext) -> None:
         agent=ReceptioAgent(brain),
         room=ctx.room,
         room_options=room_io.RoomOptions(
-            audio_input=room_io.AudioInputOptions(sample_rate=16000, frame_size_ms=20),
+            audio_input=room_io.AudioInputOptions(
+                sample_rate=16000,
+                frame_size_ms=20,
+                # The caller's line noise, taken out before the VAD and the
+                # transcriber hear it (LiveKit's telephony model).
+                noise_cancellation=noise_cancellation.BVCTelephony(),
+            ),
             close_on_disconnect=True,
         ),
     )
