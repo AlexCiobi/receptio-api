@@ -303,9 +303,11 @@ LEAN_ESCAPE = "[VERIFIC]"
 #: What the lean model writes, alone, when it has everything for a booking:
 #: the marker, then one line of JSON. The channel books it through the tool.
 LEAN_BOOK = "[PROGRAMEAZĂ]"
+#: ... and when the caller corrects the name on a booking already made.
+LEAN_NAME = "[NUME]"
 
 
-def lean_rule(free_slots: str | None = None) -> dict:
+def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
     """The extra system block for a turn asked without tools.
 
     12 Oct, our own voice line: with the four tools in the request, Haiku's
@@ -334,6 +336,17 @@ def lean_rule(free_slots: str | None = None) -> dict:
             "întreabă care îi convine. "
             f"Doar pentru alt serviciu decât consultația sau pentru alte zile decât cele din listă scrie {LEAN_ESCAPE}."
         )
+    held = ""
+    if booked:
+        # 12 Oct, his fifth call: the name came out "Ciovani", he corrected it,
+        # and the model booked again, then said nothing had been booked.
+        held = (
+            "\n\nProgramările pe care clientul care sună le are deja în agendă (inclusiv cele făcute în "
+            f"acest apel):\n{booked}\n"
+            "Ține cont de ele în tot ce spui: nu face o programare nouă la o oră pe care o are deja și nu "
+            "spune că nu e programat. Dacă îți corectează numele de pe programare, nu programa din nou: "
+            f"scrie doar {LEAN_NAME} urmat, pe același rând, de JSON-ul " + '{"customer_name": "<numele corect, complet>"}.'
+        )
     return {
         "type": "text",
         "text": (
@@ -353,5 +366,6 @@ def lean_rule(free_slots: str | None = None) -> dict:
             + ("" if free_slots else f"La fel dacă cere ore libere: {LEAN_ESCAPE}. ")
             + "Altfel răspunde normal, din datele de mai sus."
             + diary
+            + held
         ),
     }

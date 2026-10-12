@@ -320,6 +320,26 @@ def _as_phone(value: str | None) -> str | None:
 
 
 class ContactRepo:
+    async def upcoming(self, business_id: str, phone: str | None) -> list:
+        """The caller's confirmed appointments still ahead, for the voice line to know."""
+        number = _as_phone(phone)
+        if not number:
+            return []
+        return await db.fetch(
+            """
+            select a.starts_at, t.name as staff_name, s.name as service_name, ct.name as contact_name
+            from appointments a
+            join contacts ct on ct.id = a.contact_id
+            left join kb_staff t on t.id = a.staff_id
+            left join kb_services s on s.id = a.service_id
+            where a.business_id = $1 and ct.phone = $2 and a.status = 'confirmed' and a.starts_at > now()
+            order by a.starts_at
+            limit 5
+            """,
+            business_id,
+            number,
+        )
+
     async def ensure(
         self, ctx: ChannelContext, name: str | None, phone: str | None = None
     ) -> str:

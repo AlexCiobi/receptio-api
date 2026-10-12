@@ -238,3 +238,11 @@ async def test_a_name_after_still_there_still_answers_the_name_question() -> Non
     said = await _say(_brain(orch), messages)
     assert orch.leans == [True]
     assert llm.is_ours(said[0])  # "Un moment, notez programarea."
+
+
+def test_a_time_in_words_is_a_picked_time() -> None:
+    from app.channels.phone.brain import wants_lean
+
+    asked = "Avem marți la 9:00 sau la 11:00. Care vă convine?"
+    assert wants_lean("La nouă.", asked, "Am înțeles. ")
+    assert wants_lean("La 11.", asked, "Am înțeles. ")

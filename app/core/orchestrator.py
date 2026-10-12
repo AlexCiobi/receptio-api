@@ -16,7 +16,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, build_system_prompt, lean_rule
+from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, LEAN_NAME, build_system_prompt, lean_rule
 from app.core.tools import BOOK, CANCEL, FIND_SLOTS, ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -102,13 +102,13 @@ class Orchestrator:
         tools = build_tools(kb)
         if lean:
             started = asyncio.get_running_loop().time()
-            free = await self._lean_free_slots(ctx, kb)
+            free, booked = await asyncio.gather(self._lean_free_slots(ctx, kb), self._lean_booked(ctx, kb))
             logger.info(
                 "lean turn: free slots %s in %.2fs",
                 "known" if free else "unknown",
                 asyncio.get_running_loop().time() - started,
             )
-            system, tools = [*system, lean_rule(free)], []
+            system, tools = [*system, lean_rule(free, booked)], []
 
         dispatcher = ToolDispatcher(
             ctx=ctx,
@@ -139,13 +139,17 @@ class Orchestrator:
                             logger.info("lean miss for %r", user_text[:80])
                             yield {"type": "lean_miss"}
                             return
-                        if start.startswith(LEAN_BOOK):
-                            continue  # the whole booking line, then book it below
-                        if LEAN_ESCAPE.startswith(start) or LEAN_BOOK.startswith(start):
+                        if start.startswith((LEAN_BOOK, LEAN_NAME)):
+                            continue  # the whole line, then act on it below
+                        if LEAN_ESCAPE.startswith(start) or LEAN_BOOK.startswith(start) or LEAN_NAME.startswith(start):
                             continue
                         delta, head = head, None
                     text += delta
                     yield {"type": "text", "delta": delta}
+                if head and head.strip().startswith(LEAN_NAME):
+                    async for event in self._lean_rename(ctx, head.strip()[len(LEAN_NAME):], pending, flush):
+                        yield event
+                    return
                 if head and head.strip().startswith(LEAN_BOOK):
                     async for event in self._lean_book(ctx, kb, dispatcher, head.strip()[len(LEAN_BOOK):], pending, flush, tools_used):
                         yield event
@@ -337,6 +341,46 @@ class Orchestrator:
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
+
+    async def _lean_booked(self, ctx: ChannelContext, kb) -> str | None:
+        """The caller's appointments ahead, as lines; None if none or unknown."""
+        if not ctx.contact_phone:
+            return None
+        try:
+            rows = await self._deps.contacts.upcoming(ctx.business_id, ctx.contact_phone)
+        except Exception:
+            logger.warning("could not read the caller's appointments", exc_info=True)
+            return None
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(kb.timezone)
+        lines = []
+        for r in rows:
+            when = r["starts_at"].astimezone(tz)
+            weekday = ["luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"][when.weekday()]
+            lines.append(
+                f"- {weekday} {when.day} {_MONTHS_RO[when.month - 1]}, {when:%H:%M}"
+                + (f", {r['service_name']}" if r["service_name"] else "")
+                + (f", cu {r['staff_name']}" if r["staff_name"] else "")
+                + (f", pe numele {r['contact_name']}" if r["contact_name"] else "")
+            )
+        return "\n".join(lines) or None
+
+    async def _lean_rename(self, ctx, line: str, pending, flush):
+        """The caller corrected the name on their booking: the contact is renamed, nothing rebooked."""
+        try:
+            start, end = line.index("{"), line.rindex("}") + 1
+            name = (json.loads(line[start:end]).get("customer_name") or "").strip()
+            assert name and ctx.contact_phone
+        except (ValueError, AssertionError):
+            yield {"type": "lean_miss"}
+            return
+        await self._deps.contacts.ensure(ctx, name, ctx.contact_phone)
+        said = f"Am corectat, programarea este acum pe numele {name}. Mai aveți alte întrebări?"
+        pending.append(("assistant", [{"type": "text", "text": said}], said))
+        await flush()
+        yield {"type": "text", "delta": said}
+        yield {"type": "done", "reply": Reply(text=said, escalated=False, tools_used=[])}
 
     async def _warm_lean_llm(self) -> None:
         from livekit.agents import llm as lk_llm

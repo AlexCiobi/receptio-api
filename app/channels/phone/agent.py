@@ -180,10 +180,21 @@ def _stt(line: Line, vad):
             ),
         )
     if settings.phone_stt == "speechmatics":
+        # His fifth call, both transcribers on his own recording: Speechmatics
+        # heard "Alexandru Ciobanu" every time and his first sentence word for
+        # word; Deepgram wrote "Ciovan", "Jovan", "cioba nu" and "mă doare
+        # forță tare, Măsea, și vreme liber". Finalized on our VAD's end of
+        # speech (LiveKit supports that for Speechmatics), with the clinic's
+        # services and staff as vocabulary.
         return inference.STT(
             model="speechmatics/enhanced",
             language="ro",
-            extra_kwargs={"max_delay": 0.7, "max_delay_mode": "flexible"},
+            extra_kwargs={
+                "max_delay": 0.7,
+                "max_delay_mode": "flexible",
+                "additional_vocab": [{"content": w} for w in line.vocabulary[:100]],
+            },
+            vad=vad,
         )
     # Deepgram Nova-3 through LiveKit's own credit, while Soniox has no funds
     # (12 Oct). Measured on our four recorded questions: its interim text is

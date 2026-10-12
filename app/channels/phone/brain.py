@@ -89,6 +89,13 @@ FLUSH = object()
 FIRST_CLAUSE = 30
 
 
+_HOUR_WORDS = (
+    "unu|una|două|doua|doi|trei|patru|cinci|șase|sase|șapte|sapte|opt|nouă|noua|zece|unsprezece|"
+    "douăsprezece|douasprezece|treisprezece|paisprezece|cincisprezece|șaisprezece|saisprezece|"
+    "șaptesprezece|saptesprezece|optsprezece|nouăsprezece|nouasprezece"
+)
+
+
 def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     """A turn the model can answer in one fast round, without the tools.
 
@@ -101,7 +108,9 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     (`lean_miss`), at the cost of the time it took to say so.
     """
     t = " " + " ".join(re.sub(r"[^\w\s-]", " ", text.lower()).split()) + " "
-    picks_time = bool(re.search(r"\b(la|ora|de la)\s+\d", t)) and not set(t.split()) & _YES
+    # "La 11." or, as the transcriber often writes it, "La nouă." (his fifth
+    # call: the words went the slow way, 4.5s).
+    picks_time = bool(re.search(r"\b(la|ora|de la)\s+(\d+|" + _HOUR_WORDS + r")\b", t)) and not set(t.split()) & _YES
     # The name given after she asked for it ("Pe ce nume…?", "…numele
     # complet?"): the fast model writes the booking and the tool makes it
     # (orchestrator `_lean_book`).
