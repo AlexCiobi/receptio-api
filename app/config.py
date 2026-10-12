@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     #: The name LiveKit dispatches phone calls to.
     phone_agent_name: str = "receptio"
+    #: "realtime": one model hears and speaks (Gemini Live), since 12 Oct
+    #: evening; "pipeline": transcriber -> Claude -> voice (brain.py), which
+    #: his calls found too slow (3–4s).
+    phone_engine: str = "realtime"
+    google_api_key: str = ""
+    phone_gemini_model: str = "gemini-3.8-live"
+    phone_gemini_voice: str = "Kore"
 
     # --- messaging fallbacks ---
     twilio_sid: str = ""

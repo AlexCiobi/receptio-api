@@ -262,6 +262,11 @@ async def answer(ctx: JobContext) -> None:
         return
 
     business_id = str(business["id"])
+    if settings.phone_engine == "realtime" and settings.google_api_key:
+        from app.channels.phone.realtime_agent import answer_realtime
+
+        await answer_realtime(ctx, t0, business_id, caller)
+        return
     conversations = ConversationRepo()
     kb = KnowledgeBaseRepo()
     orchestrator = Orchestrator(
