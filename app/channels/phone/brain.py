@@ -284,6 +284,13 @@ class Brain:
         queue: asyncio.Queue = asyncio.Queue()
         done = object()
         lean = wants_lean(text, asked_before, filler)
+        if lean and filler in FILLERS["lookup"]:
+            # The lean round has the free times and answers in ~1s: no "O
+            # clipă, mă uit în agendă" first. 12 Oct, his fourth call: he
+            # wants a conversation, "nu să caute un răspuns pentru fiecare
+            # întrebare". If the model needs the tools after all, the
+            # recheck bridge still says "O clipă, verific."
+            filler, grace = None, 0.0
 
         async def pump() -> None:
             try:

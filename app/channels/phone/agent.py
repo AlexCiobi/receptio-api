@@ -206,8 +206,41 @@ def _stt(line: Line, vad):
     )
 
 
+def _elevenlabs_ready() -> bool:
+    """Whether his ElevenLabs voice can be used through the API right now.
+
+    12 Oct: the account is on the free plan, and ElevenLabs answers 402
+    "Free users cannot use library voices via the API" for his voice. Tried
+    once per process (a two-letter line); the moment the account has credit,
+    the next call speaks with his voice, with nobody switching anything.
+    """
+    global _EL_READY
+    if _EL_READY is None:
+        import urllib.error
+        import urllib.request
+
+        req = urllib.request.Request(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{settings.voice_id}?output_format=pcm_16000",
+            data=json.dumps({"text": "Da.", "model_id": "eleven_multilingual_v2"}).encode(),
+            headers={"xi-api-key": settings.elevenlabs_api_key, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                _EL_READY = r.status == 200
+        except urllib.error.HTTPError as e:
+            logger.warning("ElevenLabs voice not usable (%s): using Cartesia", e.code)
+            _EL_READY = False
+        except Exception:
+            logger.warning("ElevenLabs check failed: using Cartesia", exc_info=True)
+            _EL_READY = False
+    return _EL_READY
+
+
+_EL_READY: bool | None = None
+
+
 def _tts():
-    if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key:
+    if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key and _elevenlabs_ready():
         from livekit.plugins import elevenlabs
 
         return elevenlabs.TTS(
@@ -278,6 +311,8 @@ def _vad():
 
 
 def prewarm(proc: JobProcess) -> None:
+    if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key:
+        _elevenlabs_ready()
     proc.userdata["vad"] = _vad()
     # A second one, inside the transcriber: it finalizes on the end of speech.
     proc.userdata["stt_vad"] = _vad()
