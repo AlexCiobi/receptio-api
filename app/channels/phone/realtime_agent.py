@@ -19,7 +19,7 @@ from typing import Any
 
 from google.genai import types
 from livekit import api
-from livekit.agents import Agent, AgentSession, JobContext, function_tool, room_io
+from livekit.agents import NOT_GIVEN, Agent, AgentSession, JobContext, function_tool, inference, room_io
 from livekit.plugins import google
 
 from app.channels.voice.llm import SIGN_OFF, STILL_THERE
@@ -36,7 +36,43 @@ logger = logging.getLogger("receptio.phone")
 AWAY_AFTER = 8.0
 #: How much quiet ends the caller's turn, on Gemini's own detector. Vapi
 #: waited 0.4s on top of Soniox; the pipeline 0.35s of VAD silence.
-SILENCE_MS = 400
+SILENCE_MS = int(__import__("os").environ.get("PHONE_SILENCE_MS", "400"))
+
+
+def _model():
+    if settings.phone_realtime == "google":
+        return google.realtime.RealtimeModel(
+            model=settings.phone_gemini_model,
+            api_key=settings.google_api_key,
+            voice=settings.phone_gemini_voice,
+            temperature=0.6,
+            realtime_input_config=types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(
+                    end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                    silence_duration_ms=SILENCE_MS,
+                    prefix_padding_ms=100,
+                )
+            ),
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+        )
+    # OpenAI's or xAI's realtime model through LiveKit's own gateway and credit.
+    from openai.types.realtime import AudioTranscription
+    from openai.types.realtime.realtime_audio_input_turn_detection import ServerVad
+
+    is_openai = settings.phone_realtime.startswith("openai/")
+    from livekit.agents.inference.realtime import RealtimeModel
+
+    return RealtimeModel(
+        model=settings.phone_realtime,
+        voice=settings.phone_realtime_voice if is_openai else "eve",
+        # A plain silence detector: OpenAI's "semantic" one is trained on
+        # English turns. The phone line's noise is why the threshold is up.
+        turn_detection=ServerVad(type="server_vad", threshold=0.6, prefix_padding_ms=200, silence_duration_ms=SILENCE_MS, create_response=True, interrupt_response=True)
+        if is_openai
+        else NOT_GIVEN,
+        input_audio_transcription=AudioTranscription(model="gpt-4o-mini-transcribe", language="ro") if is_openai else NOT_GIVEN,
+    )
 
 
 def _tool(schema: dict[str, Any], run, call_id: str):
@@ -64,21 +100,7 @@ async def answer_realtime(ctx: JobContext, t0: float, business_id: str, caller: 
     line = await realtime_line(deps, business_id, call_id, caller)
     store_ctx = ChannelContext(business_id=business_id, channel=Channel.VOICE, conversation_key=call_id, contact_phone=caller)
 
-    model = google.realtime.RealtimeModel(
-        model=settings.phone_gemini_model,
-        api_key=settings.google_api_key,
-        voice=settings.phone_gemini_voice,
-        temperature=0.6,
-        realtime_input_config=types.RealtimeInputConfig(
-            automatic_activity_detection=types.AutomaticActivityDetection(
-                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
-                silence_duration_ms=SILENCE_MS,
-                prefix_padding_ms=100,
-            )
-        ),
-        input_audio_transcription=types.AudioTranscriptionConfig(),
-        output_audio_transcription=types.AudioTranscriptionConfig(),
-    )
+    model = _model()
     session = AgentSession(llm=model, user_away_timeout=AWAY_AFTER)
     agent = Agent(instructions=line.instructions, tools=[_tool(s, line.run, call_id) for s in line.tools])
 
@@ -158,10 +180,10 @@ async def answer_realtime(ctx: JobContext, t0: float, business_id: str, caller: 
             close_on_disconnect=True,
         ),
     )
-    logger.info("phone: answering (realtime %s, voice %s) call=%s caller=%s ready in %.2fs",
-                settings.phone_gemini_model, settings.phone_gemini_voice, call_id, caller, time.monotonic() - t0)
+    logger.info("phone: answering (realtime %s) call=%s caller=%s ready in %.2fs",
+                settings.phone_realtime, call_id, caller, time.monotonic() - t0)
     session.generate_reply(
-        instructions=f"Începe apelul spunând exact acest text, cuvânt cu cuvânt, și nimic altceva: „{line.greeting}”",
+        instructions=f"Spune acum salutul de deschidere, exact: „{line.greeting}”",
         allow_interruptions=False,
     )
 

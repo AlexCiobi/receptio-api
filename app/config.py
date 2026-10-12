@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     #: evening; "pipeline": transcriber -> Claude -> voice (brain.py), which
     #: his calls found too slow (3–4s).
     phone_engine: str = "realtime"
+    #: The speech-to-speech model for `phone_engine` "realtime": a LiveKit
+    #: Inference model ("openai/gpt-realtime-2.1", "xai/grok-voice"), paid from
+    #: the LiveKit credit with no account of its own, or "google" for Gemini
+    #: Live with `google_api_key` (AI Studio refused his Google account,
+    #: "Account not supported", 12 Oct).
+    phone_realtime: str = "openai/gpt-realtime-2.1"
+    phone_realtime_voice: str = "marin"
     google_api_key: str = ""
     phone_gemini_model: str = "gemini-3.8-live"
     phone_gemini_voice: str = "Kore"
