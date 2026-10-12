@@ -179,6 +179,15 @@ def _stt(line: Line, vad):
                 max_endpoint_delay_ms=1500,
             ),
         )
+    if settings.phone_stt == "xai":
+        # 12 Oct, all the transcribers LiveKit offers on his fifth call's own
+        # recording: xAI heard every sentence and "Alexandru Ciobanu" every
+        # time ("N-a zis Alexandru Giovan, a zis Alexandru Ciobanu"); Deepgram
+        # garbled the name, Speechmatics was right but 1-1.3s slow and missed
+        # a bare "Da.", AssemblyAI garbled the sentences. Final text ~0.7s
+        # after the caller stops; finalized on our VAD's end of speech too.
+        inference_stt._resolve_vad_for_model = lambda model, v: v
+        return inference.STT(model="xai/stt-1", language="ro", vad=vad)
     if settings.phone_stt == "speechmatics":
         # His fifth call, both transcribers on his own recording: Speechmatics
         # heard "Alexandru Ciobanu" every time and his first sentence word for
