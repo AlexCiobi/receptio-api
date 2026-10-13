@@ -332,7 +332,7 @@ VAD_SILENCE = 0.45
 #: "speaking" for 14s, so his turn never ended and she asked "Alo, mă
 #: auziți?". Noise cancellation (below) cleans the line first; this is the
 #: second guard.
-VAD_ACTIVATION = 0.6
+VAD_ACTIVATION = 0.5
 
 
 def _vad():
@@ -420,8 +420,10 @@ async def answer(ctx: JobContext) -> None:
                 # and made noises on purpose, and each one cut the
                 # receptionist off mid-sentence; she then stayed quiet until
                 # the next turn. A cough, a sneeze or a room transcribes to no
-                # words; "Stați puțin", "Nu, nu" are two.
-                "min_words": 2,
+                # words. One word, not two: at two, LiveKit threw away a "Da"
+                # said as she finished "Pe numele …, da?" (13 Oct), and she
+                # waited 8s for an answer he had given.
+                "min_words": 1,
                 "backchannel_boundary": None,
                 "resume_false_interruption": True,
                 # A sound that stopped her but brought no words: she picks

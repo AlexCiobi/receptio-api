@@ -136,13 +136,20 @@ class Orchestrator:
             try:
                 text = ""
                 head: str | None = ""
-                if self._lean_llm is None:
-                    from livekit.agents.inference import LLM as InferenceLLM
+                if self._lean_model.startswith("anthropic/"):
+                    # Claude on our own key: LiveKit's inference credit ran
+                    # out mid-call on 13 Oct ("LLM token credit quota
+                    # exceeded") and the line went quiet.
+                    deltas = _lean_stream_claude(self._client, self._lean_model[len("anthropic/"):], system, messages)
+                else:
+                    if self._lean_llm is None:
+                        from livekit.agents.inference import LLM as InferenceLLM
 
-                    # One instance per call: its HTTP connection stays warm
-                    # between turns (a fresh one cost ~0.8s on the first turn).
-                    self._lean_llm = InferenceLLM(model=self._lean_model)
-                async for delta in _lean_stream(self._lean_llm, system, messages):
+                        # One instance per call: its HTTP connection stays warm
+                        # between turns (a fresh one cost ~0.8s on the first turn).
+                        self._lean_llm = InferenceLLM(model=self._lean_model)
+                    deltas = _lean_stream(self._lean_llm, system, messages)
+                async for delta in deltas:
                     if head is not None:
                         head += delta
                         start = head.lstrip()
@@ -355,7 +362,7 @@ class Orchestrator:
                 if self._lean_model:
                     # Another model answers lean turns: keep its connection open
                     # (the first turn of a call waited ~1.9s, the next ~0.8s).
-                    await self._warm_lean_llm()
+                    await self._warm_lean_llm(system)
                     return
                 system, tools = [*system, lean_rule(free)], []
             params = self._params(ctx, system, tools, [{"role": "user", "content": "."}])
@@ -410,7 +417,19 @@ class Orchestrator:
         yield {"type": "text", "delta": said}
         yield {"type": "done", "reply": Reply(text=said, escalated=False, tools_used=[])}
 
-    async def _warm_lean_llm(self) -> None:
+    async def _warm_lean_llm(self, system: list[dict] | None = None) -> None:
+        if self._lean_model.startswith("anthropic/"):
+            if system:
+                # The lean request has no tools, so the main path's warm-up
+                # (with tools) fills another cache: prefill this one too.
+                await self._client.messages.create(
+                    model=self._lean_model[len("anthropic/"):],
+                    max_tokens=0,
+                    thinking=_lean_thinking(self._lean_model),
+                    system=_cached_tail([*system, phone_conversation_rules()]),
+                    messages=[{"role": "user", "content": "."}],
+                )
+            return
         from livekit.agents import llm as lk_llm
         from livekit.agents.inference import LLM as InferenceLLM
 
@@ -594,6 +613,54 @@ async def _lean_stream(model, system: list[dict], messages: list[dict[str, Any]]
         async for chunk in stream:
             if chunk.delta and chunk.delta.content:
                 yield chunk.delta.content
+
+
+def _plain_history(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The conversation as alternating user/assistant text, tool blocks left out."""
+    out: list[dict[str, str]] = []
+    for m in messages:
+        content = m["content"]
+        if isinstance(content, list):
+            content = "\n".join(
+                (b.get("text") if isinstance(b, dict) else getattr(b, "text", None)) or ""
+                for b in content
+                if (b.get("type") if isinstance(b, dict) else getattr(b, "type", None)) == "text"
+            )
+        if not (content and content.strip()):
+            continue
+        if out and out[-1]["role"] == m["role"]:
+            out[-1]["content"] += "\n" + content
+        else:
+            out.append({"role": m["role"], "content": content})
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    return out
+
+
+def _lean_thinking(model: str) -> dict:
+    return {"type": "disabled"} if "haiku" in model else {"type": "between_tools"}
+
+
+def _cached_tail(system: list[dict]) -> list[dict]:
+    """The system blocks with a cache breakpoint on the last one."""
+    return [*system[:-1], {**system[-1], "cache_control": {"type": "ephemeral"}}]
+
+
+async def _lean_stream_claude(client, model: str, system: list[dict], messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+    """A lean turn from Claude: no tools, no thinking, the history as plain text."""
+    async with client.messages.stream(
+        model=model,
+        max_tokens=400,
+        thinking=_lean_thinking(model),
+        # The free times and the caller's bookings stay the same through a
+        # call: from the second turn on the whole prompt is read from cache.
+        system=_cached_tail(system),
+        messages=_plain_history(messages),
+    ) as stream:
+        async for delta in stream.text_stream:
+            yield delta
+        usage = (await stream.get_final_message()).usage
+        logger.info("lean claude: cache read %s, written %s, uncached %s", usage.cache_read_input_tokens, usage.cache_creation_input_tokens, usage.input_tokens)
 
 
 _MONTHS_RO = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"]

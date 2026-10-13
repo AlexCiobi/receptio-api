@@ -58,8 +58,13 @@ class Settings(BaseSettings):
     #: empty = Claude for everything. gpt-4.1 since 13 Oct: gpt-5.4-mini, a
     #: little faster, read its own four offers as all that was free ("mai
     #: târziu nu aveți?" -> "nu", with the day free until 18:30), 3 times in
-    #: 3; gpt-4.1 9 in 9 on the same follow-ups, first clause 0.70s.
-    phone_lean_model: str = "openai/gpt-4.1"
+    #: 3; gpt-4.1 9 in 9 on the same follow-ups, first clause 0.70s. Then
+    #: LiveKit's inference credit ran out mid-call ("LLM token credit quota
+    #: exceeded"): Claude on our own key, "anthropic/<model>". Haiku 5.5
+    #: asked a known caller for his name and sent "Miercuri aveți liber?" to
+    #: the slow path (6.6s); Sonnet 5.5 got all six turns of the same dialog
+    #: right and booked, first sound 1.6-2.3s.
+    phone_lean_model: str = "anthropic/claude-sonnet-5-5"
     #: The Cartesia voice when `phone_tts` is "cartesia": "Andrada", the one
     #: female ro-RO voice in Cartesia's library on 12 Oct ("clear and
     #: monotone"). Any other voice can be localized to Romanian in Cartesia.
