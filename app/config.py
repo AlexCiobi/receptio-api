@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
     soniox_api_key: str = ""
+    #: Deepgram on our own account (13 Oct: LiveKit's inference credit, which
+    #: paid for Deepgram until then, was spent). Empty: through LiveKit.
+    deepgram_api_key: str = ""
     #: The transcriber: "soniox" (our own key, EU endpoint, the one that
     #: hears Romanian right on the Vapi line) or "deepgram" (Nova-3 through
     #: LiveKit's own credit, for when there is no Soniox key).

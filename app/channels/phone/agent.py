@@ -56,6 +56,7 @@ from livekit.agents import (
 )
 from livekit.agents.inference import stt as inference_stt
 from livekit.agents.types import FlushSentinel
+from livekit.agents.vad import VADEventType
 from livekit.plugins import noise_cancellation, silero
 
 from app import db
@@ -218,6 +219,23 @@ def _stt(line: Line, vad):
     # never read as silence to Deepgram; the "session.finalize" LiveKit sends
     # at the end of a stream returned it in 30 ms. LiveKit only allows this
     # for Speechmatics; the gateway honours it for Deepgram too.
+    if settings.deepgram_api_key:
+        # The same model and settings on our own Deepgram account: LiveKit's
+        # inference credit ran out on 13 Oct and every transcription got 429.
+        from livekit.plugins import deepgram
+
+        class OwnDeepgram(deepgram.STT):
+            def stream(self, **kwargs):
+                return _finalize_on_vad(super().stream(**kwargs), vad)
+
+        return OwnDeepgram(
+            api_key=settings.deepgram_api_key,
+            model="nova-3",
+            language="ro",
+            interim_results=True,
+            endpointing_ms=25,
+            filler_words=False,
+        )
     inference_stt._resolve_vad_for_model = lambda model, v: v
     return inference.STT(
         model="deepgram/nova-3",
@@ -227,6 +245,35 @@ def _stt(line: Line, vad):
         extra_kwargs={"endpointing": 25, "interim_results": True, "filler_words": False},
         vad=vad,
     )
+
+
+def _finalize_on_vad(stream, vad):
+    """Ask Deepgram for its final text the moment our VAD hears the caller stop.
+
+    What LiveKit's gateway did for us (see above), done on our side for a
+    direct Deepgram stream: its `flush()` sends Deepgram's "Finalize".
+    """
+    heard = vad.stream()
+    push_frame, aclose = stream.push_frame, stream.aclose
+
+    def push(frame) -> None:
+        push_frame(frame)
+        heard.push_frame(frame)
+
+    async def watch() -> None:
+        async for ev in heard:
+            if ev.type == VADEventType.END_OF_SPEECH:
+                stream.flush()
+
+    task = asyncio.create_task(watch())
+
+    async def close() -> None:
+        task.cancel()
+        await heard.aclose()
+        await aclose()
+
+    stream.push_frame, stream.aclose = push, close
+    return stream
 
 
 def _elevenlabs_ready() -> bool:
@@ -260,6 +307,9 @@ def _elevenlabs_ready() -> bool:
 
 
 _EL_READY: bool | None = None
+#: "Alice", one of ElevenLabs' default voices (the free plan allows only
+#: those); none is verified for Romanian.
+FREE_PLAN_VOICE = "Xb7hH8MSUJpSbSDYk0k2"
 
 
 def _tts():
@@ -273,6 +323,20 @@ def _tts():
             language="ro",
             voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
         ), inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")])
+    if settings.elevenlabs_api_key:
+        # 13 Oct: LiveKit's credit and our Cartesia account both spent, his
+        # voice locked behind ElevenLabs' paid plan. One of ElevenLabs' own
+        # voices works on the free plan: the line speaks until he pays, then
+        # the check above picks his voice on the next call.
+        from livekit.plugins import elevenlabs
+
+        return elevenlabs.TTS(
+            api_key=settings.elevenlabs_api_key,
+            voice_id=FREE_PLAN_VOICE,
+            model="eleven_multilingual_v2",
+            language="ro",
+            voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
+        )
     # The same voice through LiveKit's own credit; and behind whatever comes
     # first, as a fallback: on 13 Oct the free Cartesia account ran out
     # ("Model credits limit reached") in the middle of a call, the voice
