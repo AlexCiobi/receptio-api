@@ -222,7 +222,9 @@ def _stt(line: Line, vad):
     return inference.STT(
         model="deepgram/nova-3",
         language="ro",
-        extra_kwargs={"endpointing": 25, "interim_results": True},
+        # No "hm"/"ăă" written down as words: they would count towards the
+        # two words that may interrupt her.
+        extra_kwargs={"endpointing": 25, "interim_results": True, "filler_words": False},
         vad=vad,
     )
 
@@ -414,9 +416,17 @@ async def answer(ctx: JobContext) -> None:
             "interruption": {
                 "mode": "vad",
                 "min_duration": 0.4,
+                # Only words stop her, not sounds. 13 Oct: his mother coughed
+                # and made noises on purpose, and each one cut the
+                # receptionist off mid-sentence; she then stayed quiet until
+                # the next turn. A cough, a sneeze or a room transcribes to no
+                # words; "Stați puțin", "Nu, nu" are two.
+                "min_words": 2,
                 "backchannel_boundary": None,
                 "resume_false_interruption": True,
-                "false_interruption_timeout": 1.5,
+                # A sound that stopped her but brought no words: she picks
+                # up again, quickly.
+                "false_interruption_timeout": 1.0,
             },
             "preemptive_generation": {"enabled": True},
         },
