@@ -253,3 +253,12 @@ async def test_a_question_after_her_name_check_gets_no_booking_filler() -> None:
     orch = _Orchestrator(_text("Numărul dumneavoastră e deja la noi în agendă."))
     said = await _say(_brain(orch), [{"role": "assistant", "content": "Pe numele Alexandru Ciobanu, da?"}, {"role": "user", "content": "De unde știți?"}])
     assert not any(isinstance(p, str) and llm.is_ours(p) for p in said), said
+
+
+def test_a_yes_stays_fast_whatever_its_filler() -> None:
+    from app.channels.phone.brain import wants_lean
+
+    asked = "Vă pot programa astăzi la 18:30 la doctor Ionescu. Vă convine?"
+    assert wants_lean("Bine, sunt de acord.", asked, "Perfect, mulțumesc. ")
+    assert wants_lean("Da.", asked, "Perfect, mulțumesc. ")
+    assert not wants_lean("Da, vreau să anulez programarea.", "Vreți să anulați?", "În regulă. ")

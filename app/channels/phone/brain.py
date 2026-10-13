@@ -118,9 +118,15 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
         "nume" in asked_before.lower() and len(t.split()) <= 5 and not re.search(r"\d", t)
     ):
         return True
-    if filler and filler not in FILLERS["lookup"] and not (picks_time and filler in _ACKS_SAID):
-        return False
     if any(w in t for w in _CANCEL_WORDS):
+        return False
+    # A yes ("Da.", "Bine, sunt de acord.") stays with the fast model, which
+    # has the whole call, the free times and the caller's bookings; it books,
+    # or says it needs the tools. Checked before the filler rule below: on 13
+    # Oct "Bine, sunt de acord." got the ack filler, went to Claude, 4.8s.
+    if set(t.split()) & _YES or " de acord " in t:
+        return True
+    if filler and filler not in FILLERS["lookup"] and not (picks_time and filler in _ACKS_SAID):
         return False
     low = asked_before.lower()
     answering = asked_before.rstrip().endswith("?") and not any(q in low for q in _OPEN_QUESTIONS + _CLOSING_ASKED)
@@ -130,16 +136,6 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     # by asking the name, which needs no tool: with the tools it took 5.3s
     # (12 Oct, text probe). A yes or a name goes on to the booking itself.
     if picks_time:
-        return True
-    # A yes to her booking question ("Pe numele …, da?", "Vă convine?") stays
-    # with the fast model, which has the booking in front of it: his sixth
-    # call sent "Așa rămâne, da, dar mai am niște întrebări" to Claude, which
-    # failed, and he heard "nu am reușit să procesez cererea".
-    # A yes stays with the fast model, which has the whole call, the free
-    # times and the caller's bookings; it books, or says it needs the tools.
-    # 13 Oct: a "Da." sent to Claude took 6.3s, apologised for an earlier
-    # answer and asked a known caller for his name.
-    if set(t.split()) & _YES:
         return True
     # A question of the caller's own is not an answer to hers: "Și ce prețuri
     # aveți?" after "Doriți o programare?" went the slow way (12 Oct).
