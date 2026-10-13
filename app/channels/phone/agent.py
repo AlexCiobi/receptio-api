@@ -42,6 +42,7 @@ os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 from livekit import api, rtc  # noqa: E402
 from livekit.agents import (
+    tts,
     Agent,
     AgentServer,
     AgentSession,
@@ -263,20 +264,25 @@ def _tts():
     if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key and _elevenlabs_ready():
         from livekit.plugins import elevenlabs
 
-        return elevenlabs.TTS(
+        return tts.FallbackAdapter([elevenlabs.TTS(
             api_key=settings.elevenlabs_api_key,
             voice_id=settings.voice_id,
             model="eleven_multilingual_v2",
             language="ro",
             voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
-        )
+        ), inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")])
+    # The same voice through LiveKit's own credit; and behind whatever comes
+    # first, as a fallback: on 13 Oct the free Cartesia account ran out
+    # ("Model credits limit reached") in the middle of a call, the voice
+    # pushed no audio and the session closed.
+    gateway = inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")
     if settings.cartesia_api_key:
-        # Our own Cartesia key: its free credit, and no gateway in between.
-        # One Cartesia context per reply, so the first clause (brain.py)
-        # is not read as a sentence of its own.
+        # Our own Cartesia key: no gateway in between. One Cartesia context
+        # per reply, so the first clause (brain.py) is not read as a
+        # sentence of its own.
         from livekit.plugins import cartesia
 
-        return cartesia.TTS(
+        own = cartesia.TTS(
             api_key=settings.cartesia_api_key,
             model="sonic-3",
             voice=settings.phone_voice,
@@ -284,7 +290,8 @@ def _tts():
             # A touch quicker: at 1.0 Andrada left ~1s between sentences.
             speed=1.05,
         )
-    return inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")
+        return tts.FallbackAdapter([own, gateway])
+    return gateway
 
 
 def e164(number: str | None) -> str | None:
