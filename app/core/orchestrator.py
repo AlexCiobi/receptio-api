@@ -16,7 +16,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, LEAN_NAME, build_system_prompt, lean_rule
+from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, LEAN_NAME, build_system_prompt, lean_rule, phone_conversation_rules
 from app.core.tools import BOOK, CANCEL, FIND_SLOTS, ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -33,7 +33,10 @@ MAX_TOOL_ROUNDS = 6
 LEAN_SLOTS_TTL = 20.0
 
 #: Output ceiling per channel. Voice replies are spoken, so they must be short.
-_MAX_TOKENS = {"voice": 300, "whatsapp": 700, "web": 900}
+#: The ceiling includes the model's thinking: at 300 on the phone, Claude
+#: once thought through all of it and wrote nothing (his sixth call, 12 Oct:
+#: "nu am reușit să procesez cererea"). The answers stay short by the prompt.
+_MAX_TOKENS = {"voice": 1200, "whatsapp": 1400, "web": 1600}
 
 
 class Orchestrator:
@@ -100,6 +103,9 @@ class Orchestrator:
 
         system = build_system_prompt(kb, ctx.channel)
         tools = build_tools(kb)
+        if self._lean_model:
+            # Our own voice line (only it passes a lean model): how she talks.
+            system = [*system, phone_conversation_rules()]
         if lean:
             started = asyncio.get_running_loop().time()
             free, booked = await asyncio.gather(self._lean_free_slots(ctx, kb), self._lean_booked(ctx, kb))
@@ -175,10 +181,14 @@ class Orchestrator:
             yield {"type": "done", "reply": Reply(text=text, escalated=False, tools_used=[])}
             return
 
+        retried_without_thinking = no_thinking = False
         try:
             for _ in range(MAX_TOOL_ROUNDS):
                 try:
-                    async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
+                    params = self._params(ctx, system, tools, messages)
+                    if no_thinking:
+                        params["thinking"] = {"type": "disabled"} if "haiku" in params["model"] else {"type": "between_tools"}
+                    async with self._client.messages.stream(**params) as stream:
                         head = "" if lean else None
                         async for delta in stream.text_stream:
                             if head is not None:
@@ -232,6 +242,13 @@ class Orchestrator:
                         logger.warning("lean turn produced no text (stop=%s)", response.stop_reason)
                         yield {"type": "lean_miss"}
                         return
+                    if not text and not retried_without_thinking:
+                        # Thinking only, no words: once more without thinking
+                        # rather than an apology on the line.
+                        logger.warning("turn produced no text (stop=%s); again without thinking", response.stop_reason)
+                        retried_without_thinking = True
+                        no_thinking = True
+                        continue
                     pending.append(("assistant", response.content, text))
                     await flush()
                     if not text:

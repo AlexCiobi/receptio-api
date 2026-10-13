@@ -246,3 +246,10 @@ def test_a_time_in_words_is_a_picked_time() -> None:
     asked = "Avem marți la 9:00 sau la 11:00. Care vă convine?"
     assert wants_lean("La nouă.", asked, "Am înțeles. ")
     assert wants_lean("La 11.", asked, "Am înțeles. ")
+
+
+@pytest.mark.anyio
+async def test_a_question_after_her_name_check_gets_no_booking_filler() -> None:
+    orch = _Orchestrator(_text("Numărul dumneavoastră e deja la noi în agendă."))
+    said = await _say(_brain(orch), [{"role": "assistant", "content": "Pe numele Alexandru Ciobanu, da?"}, {"role": "user", "content": "De unde știți?"}])
+    assert not any(isinstance(p, str) and llm.is_ours(p) for p in said), said

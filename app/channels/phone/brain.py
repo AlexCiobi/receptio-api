@@ -299,6 +299,11 @@ class Brain:
         queue: asyncio.Queue = asyncio.Queue()
         done = object()
         lean = wants_lean(text, asked_before, filler)
+        if filler and "?" in text and (filler in _ACKS_SAID or filler in BRIDGE["book_appointment"]):
+            # "De unde știți?" after "Pe numele …, da?" got "Un moment, notez
+            # programarea" (his sixth call): a question gets an answer, not
+            # an acknowledgement of something he did not say.
+            filler, grace = None, 0.0
         if lean and filler in FILLERS["lookup"]:
             # The lean round has the free times and answers in ~1s: no "O
             # clipă, mă uit în agendă" first. 12 Oct, his fourth call: he
