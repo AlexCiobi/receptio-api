@@ -290,7 +290,7 @@ def _tts():
             # A touch quicker: at 1.0 Andrada left ~1s between sentences.
             speed=1.05,
         )
-        return tts.FallbackAdapter([own, gateway])
+        return tts.FallbackAdapter([gateway, own])
     return gateway
 
 
