@@ -334,6 +334,8 @@ def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
             "întreabă de ore libere sau vrea o programare în zilele astea, răspunde direct din "
             "listă: propune una sau două ore potrivite cu ce a cerut, cu numele colegului, și "
             "întreabă care îi convine. "
+            "O zi care apare în listă are locuri libere: nu spune niciodată că e plină sau că nu aveți nimic "
+            "atunci (pe 13 oct a spus „miercuri nu avem niciun interval liber” cu miercuri liberă toată ziua). "
             "Dacă cere o oră sau un coleg care nu apar liberi în listă, în zilele din listă, spune-i direct, "
             "fără să mai verifici, că atunci nu e liber și propune cea mai apropiată variantă din listă "
             "(de exemplu „Doctorul Marin nu e liber la unsprezece; vă pot programa la el la nouă și jumătate "
@@ -352,7 +354,7 @@ def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
         # file; a receptionist with his name on the screen just confirms it.
         held += (
             f"\n\nNumărul de pe care se sună e în agendă pe numele „{known_name}”. Pentru programare nu-i "
-            "mai cere numele: confirmă-l scurt („Pe numele "
+            "mai cere numele: după ce a ales ziua și ora (nu înainte), confirmă-l scurt („Pe numele "
             f"{known_name}, da?”) și, dacă spune da, folosește-l în JSON. Dacă spune alt nume, folosește-l pe acela. "
             "Un „da” la ora și la nume înseamnă programare, chiar dacă adaugă că mai are întrebări "
             f"(„da, dar mai am niște întrebări”): scrie atunci {LEAN_BOOK} cu JSON-ul; după confirmare îl asculți."
@@ -365,6 +367,9 @@ def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
             f"acest apel):\n{booked}\n"
             "Ține cont de ele în tot ce spui: nu face o programare nouă la o oră pe care o are deja și nu "
             "spune că nu e programat. Dacă îți corectează numele de pe programare, nu programa din nou: "
+            "folosește doar un nume complet (prenume și nume); dacă a spus doar o parte („Stai, e Alexandru…”), "
+            "așteaptă restul sau întreabă-l scurt. Dacă numele auzit seamănă cu cel din agendă (transcrierea "
+            "strică nume: „Cevanu”, „Ciovani” pentru „Ciobanu”), folosește-l pe cel din agendă. "
             f"scrie doar {LEAN_NAME} urmat, pe același rând, de JSON-ul " + '{"customer_name": "<numele corect, complet>"}.'
         )
     return {
@@ -417,6 +422,29 @@ def phone_conversation_rules() -> dict:
             "departe, fără scuze și fără explicații despre cum ai înțeles.\n"
             "- Dacă te întreabă de unde îi știi numele sau programările, spune simplu că numărul lui e deja la "
             "noi în agendă, de la o programare anterioară.\n"
-            "- Nu repeta aceeași propunere de două ori la rând; dacă n-a ales, întreabă-l ce i-ar conveni."
+            "- Nu repeta aceeași propunere de două ori la rând; dacă n-a ales, întreabă-l ce i-ar conveni.\n"
+            "- Dacă ai spus mai devreme ceva inexact, corectează direct, fără „îmi cer scuze” și fără „am greșit”: "
+            "„De fapt, miercuri avem liber la nouă.”"
         ),
     }
+
+
+
+def caller_context(booked: str | None) -> dict | None:
+    """Who is calling and what they hold, for the turns Claude answers on our own line.
+
+    13 Oct: a "Da." that went to Claude got "Îmi puteți spune numele
+    complet?" from a caller whose name is on file; the fast model had it.
+    """
+    if not booked:
+        return None
+    known, lines = "", booked
+    if booked.startswith("CALLER:"):
+        first, _, rest = booked.partition("\n")
+        known, lines = first[len("CALLER:"):].strip(), rest.strip()
+    text = ""
+    if known:
+        text += f"Numărul de pe care se sună e în agendă pe numele „{known}”: nu-i mai cere numele, confirmă-l. "
+    if lines:
+        text += f"Programările lui de acum înainte:\n{lines}\nNu face altă programare la o oră pe care o are deja."
+    return {"type": "text", "text": text} if text else None

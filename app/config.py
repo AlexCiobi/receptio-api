@@ -55,8 +55,11 @@ class Settings(BaseSettings):
     #: until ElevenLabs is available, then "elevenlabs" with `voice_id`.
     phone_tts: str = "cartesia"
     #: The model for lean turns on our own voice line (LiveKit Inference id);
-    #: empty = Claude for everything.
-    phone_lean_model: str = "openai/gpt-5.4-mini"
+    #: empty = Claude for everything. gpt-4.1 since 13 Oct: gpt-5.4-mini, a
+    #: little faster, read its own four offers as all that was free ("mai
+    #: târziu nu aveți?" -> "nu", with the day free until 18:30), 3 times in
+    #: 3; gpt-4.1 9 in 9 on the same follow-ups, first clause 0.70s.
+    phone_lean_model: str = "openai/gpt-4.1"
     #: The Cartesia voice when `phone_tts` is "cartesia": "Andrada", the one
     #: female ro-RO voice in Cartesia's library on 12 Oct ("clear and
     #: monotone"). Any other voice can be localized to Romanian in Cartesia.

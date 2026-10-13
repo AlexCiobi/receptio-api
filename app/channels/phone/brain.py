@@ -135,10 +135,12 @@ def wants_lean(text: str, asked_before: str, filler: str | None) -> bool:
     # with the fast model, which has the booking in front of it: his sixth
     # call sent "Așa rămâne, da, dar mai am niște întrebări" to Claude, which
     # failed, and he heard "nu am reușit să procesez cererea".
-    if set(t.split()) & _YES and any(k in low for k in ("nume", "programar", "convine", "potrivește", "potriveste", "da?")):
-        return True
+    # A yes stays with the fast model, which has the whole call, the free
+    # times and the caller's bookings; it books, or says it needs the tools.
+    # 13 Oct: a "Da." sent to Claude took 6.3s, apologised for an earlier
+    # answer and asked a known caller for his name.
     if set(t.split()) & _YES:
-        return False
+        return True
     # A question of the caller's own is not an answer to hers: "Și ce prețuri
     # aveți?" after "Doriți o programare?" went the slow way (12 Oct).
     asks = "?" in text or t.split()[:1] in (["cât"], ["cat"], ["ce"], ["care"], ["unde"], ["când"], ["cand"], ["cum"], ["aveți"], ["aveti"])

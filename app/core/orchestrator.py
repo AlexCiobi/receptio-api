@@ -16,7 +16,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, LEAN_NAME, build_system_prompt, lean_rule, phone_conversation_rules
+from app.core.prompt import LEAN_BOOK, LEAN_ESCAPE, LEAN_NAME, build_system_prompt, caller_context, lean_rule, phone_conversation_rules
 from app.core.tools import BOOK, CANCEL, FIND_SLOTS, ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -106,6 +106,11 @@ class Orchestrator:
         if self._lean_model:
             # Our own voice line (only it passes a lean model): how she talks.
             system = [*system, phone_conversation_rules()]
+        if not lean and self._lean_model:
+            # Claude answers this turn on our own line: it gets the caller too.
+            extra = caller_context(await self._lean_booked(ctx, kb))
+            if extra:
+                system = [*system, extra]
         if lean:
             started = asyncio.get_running_loop().time()
             free, booked = await asyncio.gather(self._lean_free_slots(ctx, kb), self._lean_booked(ctx, kb))
