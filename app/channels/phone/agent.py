@@ -127,6 +127,14 @@ LEAD_SILENCE = 0.05
 SILENT_RMS = 120
 
 
+def _level(frame: rtc.AudioFrame) -> float:
+    """RMS of a frame, with numpy: this runs on every 10 ms of the caller's audio."""
+    import numpy as np
+
+    a = np.frombuffer(frame.data, dtype=np.int16)
+    return float(np.sqrt(np.mean(a.astype(np.float32) ** 2))) if a.size else 0.0
+
+
 def _rms(frame: rtc.AudioFrame) -> float:
     data = frame.data
     n = len(data)
@@ -144,6 +152,10 @@ class ReceptioAgent(Agent):
         self.caller_started: float | None = None
         #: End of the last re-heard piece: a name said in two goes is heard in two pieces.
         self.segment_since: float | None = None
+        #: Loudness of the caller's audio (RMS per frame), and of the caller's
+        #: own speech as learnt from accepted turns.
+        self.levels: deque[tuple[float, float]] = deque()
+        self.caller_level: float | None = None
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
         """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
@@ -161,8 +173,11 @@ class ReceptioAgent(Agent):
             async for frame in frames:
                 now = time.monotonic()
                 self.heard_audio.append((now, frame))
+                self.levels.append((now, _level(frame)))
                 while now - self.heard_audio[0][0] > NAME_AUDIO_KEEP:
                     self.heard_audio.popleft()
+                while now - self.levels[0][0] > NAME_AUDIO_KEEP:
+                    self.levels.popleft()
                 yield frame
 
         async def events():
@@ -172,6 +187,10 @@ class ReceptioAgent(Agent):
                     # not words: they neither stop her nor make a turn.
                     said = without_fillers(ev.alternatives[0].text)
                     if not said:
+                        continue
+                    # A voice much quieter than the caller's is someone near
+                    # them, not the caller: it neither stops her nor makes a turn.
+                    if not self._loud_enough(ev, said):
                         continue
                     if said != ev.alternatives[0].text:
                         ev = replace(ev, alternatives=[replace(ev.alternatives[0], text=said), *ev.alternatives[1:]])
@@ -183,6 +202,29 @@ class ReceptioAgent(Agent):
                 yield ev
 
         return events()
+
+    def _loud_enough(self, ev: stt.SpeechEvent, said: str) -> bool:
+        """Whether this transcript came from the caller, judged by loudness.
+
+        14 Oct, his calls: his mother speaking near the phone cut her off; a
+        sim with a voice 12 dB under the caller's reproduced it (she stopped
+        mid-sentence and answered "Înțeleg…" to "ai luat pâinea?"). LiveKit's
+        background-voice cancellation (Krisp BVC) was on and let it through.
+        The caller speaks into the phone; people around reach it much
+        quieter. The caller's level is learnt from the turns accepted so far.
+        """
+        now = time.monotonic()
+        since = self.caller_started if self.caller_started and now - self.caller_started < 8 else now - 1.5
+        window = sorted(v for t, v in self.levels if t >= since - 0.1)
+        if not window:
+            return True
+        level = window[int(len(window) * 0.9) - 1 if len(window) > 1 else 0]
+        if self.caller_level and level < QUIET_VOICE * self.caller_level:
+            logger.info("quiet voice ignored: %r level %.0f, caller %.0f", said, level, self.caller_level)
+            return False
+        if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
+            self.caller_level = level if not self.caller_level else 0.7 * self.caller_level + 0.3 * level
+        return True
 
     def _awaiting_name(self) -> bool:
         """She has just asked for a name, or offered hours: the answer must be heard exactly.
@@ -256,6 +298,10 @@ def without_fillers(text: str) -> str:
 NAME_AUDIO_KEEP = 12.0
 #: She has just asked for the caller's name ("Pe ce nume…?", "numele complet?").
 ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
+#: A transcript whose speech is under this share of the caller's own level
+#: is someone near the caller (~7 dB quieter or more).
+QUIET_VOICE = 0.45
+
 #: She offered hours or asked for one ("la douăsprezece sau la douăsprezece și jumătate", "La ce oră?").
 OFFERS_TIME = re.compile(
     r"\b(oră|ora|ore|jumătate|nouă|zece|unsprezece|douăsprezece|treisprezece|paisprezece|"
