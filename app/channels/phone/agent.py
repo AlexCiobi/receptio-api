@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import deque
+from dataclasses import replace
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 from livekit import api, rtc  # noqa: E402
 from livekit.agents import (
+    stt,
     tts,
     Agent,
     AgentServer,
@@ -140,8 +142,21 @@ class ReceptioAgent(Agent):
         #: When she last stopped speaking, and when the caller last started.
         self.listening_since: float | None = None
         self.caller_started: float | None = None
+        #: End of the last re-heard piece: a name said in two goes is heard in two pieces.
+        self.segment_since: float | None = None
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
+        """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
+
+        14 Oct, his call: Deepgram wrote "Alexandru Ciobanu" as "Alexandru,
+        săptămâni", then "Săptămâna", and the booking went in under that. On
+        Romanian names over a phone line it got 6 of 16 right, Scribe 14
+        (Cartesia's Whisper 12). Done here, on the transcript itself, so the
+        turn, the early reply and the booking all start from the right name;
+        while a name is awaited Deepgram's interim text is held back, so the
+        turn waits for the re-heard final (~0.7s more, on that turn only).
+        """
+
         async def keep(frames: AsyncIterable[rtc.AudioFrame]) -> AsyncIterable[rtc.AudioFrame]:
             async for frame in frames:
                 now = time.monotonic()
@@ -150,27 +165,33 @@ class ReceptioAgent(Agent):
                     self.heard_audio.popleft()
                 yield frame
 
-        return Agent.default.stt_node(self, keep(audio), model_settings)
+        async def events():
+            async for ev in Agent.default.stt_node(self, keep(audio), model_settings):
+                if isinstance(ev, stt.SpeechEvent) and settings.elevenlabs_api_key and self._awaiting_name():
+                    if ev.type in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.PREFLIGHT_TRANSCRIPT):
+                        continue
+                    if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT and ev.alternatives and ev.alternatives[0].text.strip():
+                        ev = await self._reheard(ev)
+                yield ev
 
-    async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
-        """An answer to "what name?" is heard again by a transcriber that knows Romanian names.
+        return events()
 
-        14 Oct, his call: Deepgram wrote "Alexandru Ciobanu" as "Alexandru,
-        săptămâni", then "Săptămâna", and the booking went in under that.
-        On Romanian names spoken on a phone line it got 6 of 16 right,
-        ElevenLabs Scribe 14 (Cartesia's Whisper 12).
-        """
-        asked = _last_assistant_said(turn_ctx)
-        if not asked or not ASKS_NAME.search(asked) or CONFIRMS_NAME.search(asked) or not settings.elevenlabs_api_key:
-            return
-        starts = [t for t in (self.listening_since, self.caller_started) if t]
-        since = min(starts) if starts else time.monotonic() - NAME_AUDIO_KEEP
+    def _awaiting_name(self) -> bool:
+        asked = _last_assistant_said(self.chat_ctx)
+        return bool(asked and ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked))
+
+    async def _reheard(self, ev: stt.SpeechEvent) -> stt.SpeechEvent:
+        starts = [t for t in (self.segment_since, self.listening_since) if t]
+        since = max(starts) if starts else time.monotonic() - NAME_AUDIO_KEEP
         frames = [f for t, f in self.heard_audio if t >= since - 0.3]
+        self.segment_since = time.monotonic()
         t0 = time.monotonic()
         heard = await _scribe(frames)
-        logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, new_message.text_content, heard)
-        if heard:
-            new_message.content = [heard]
+        alt = ev.alternatives[0]
+        logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, alt.text, heard)
+        if not heard:
+            return ev
+        return replace(ev, alternatives=[replace(alt, text=heard), *ev.alternatives[1:]])
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
         silent = 0.0
@@ -650,6 +671,7 @@ async def answer(ctx: JobContext) -> None:
             stopped_at = None
         if ev.old_state == "speaking" and ev.new_state != "speaking":
             receptionist.listening_since = time.monotonic()
+            receptionist.segment_since = None
         # Once her goodbye has been spoken through, not when it was cut off.
         if ev.old_state == "speaking" and ev.new_state == "listening" and brain.hangup_after:
             hangup.set()
