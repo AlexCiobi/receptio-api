@@ -429,6 +429,14 @@ def phone_conversation_rules() -> dict:
             "amândouă, în aceeași replică.\n"
             "- Un număr singur, spus după ce ai propus ore, înseamnă ora. Dacă poate fi și o zi care a trecut, "
             "spune scurt că ziua a trecut și propune ora: „Pe 13 a trecut; vineri vă pot programa la ora 13.”\n"
+            # 14 Oct, his call: numbers written out by the model came out
+            # wrong ("doisprezece", "optsprezece trei zeci") and she stumbled.
+            # Digits are said by app/channels/phone/numbers.py, always right.
+            "- La telefon, TOATE numerele le scrii cu cifre, oricare ar fi regula de mai sus: ore „12:30”, "
+            "prețuri „350 lei”, durate „45 de minute”, date „16 octombrie”. Sistemul le rostește corect; "
+            "nu le scrie niciodată în litere. Spune puține numere deodată: cel mult două ore sau două prețuri "
+            "într-o replică.\n"
+            "- Dacă îți cere să repeți numele, repetă-l simplu, fără să spui de unde îl ai.\n"
             "- Când te corectează (un nume, o oră), preia corectura firesc („Sigur, Ciobanu.”) și mergi mai "
             "departe, fără scuze și fără explicații despre cum ai înțeles.\n"
             "- Dacă te întreabă de unde îi știi numele sau programările, spune simplu că numărul lui e deja la "

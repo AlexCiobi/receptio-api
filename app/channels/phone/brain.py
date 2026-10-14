@@ -28,6 +28,7 @@ import re
 import time
 from typing import Any, AsyncIterator
 
+from app.channels.phone.numbers import say_numbers
 from app.channels.voice.llm import (
     _CANCEL_WORDS,
     _CLOSING_ASKED,
@@ -262,7 +263,7 @@ class Brain:
             await store.append(ctx, role="assistant", content=[{"type": "text", "text": greeting}], text=greeting)
 
     def _say(self, text: str) -> str:
-        return spoken_form(text, self.replacements, self.phonemes)
+        return spoken_form(say_numbers(text), self.replacements, self.phonemes)
 
     async def reply(self, messages: list[dict[str, Any]]) -> AsyncIterator[Any]:
         """What the receptionist says to the caller's latest turn.

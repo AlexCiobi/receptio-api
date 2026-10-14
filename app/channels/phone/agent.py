@@ -20,6 +20,8 @@ turn itself, and held text at the voice. The Vapi line is kept as it was
 from __future__ import annotations
 
 import asyncio
+import re
+from collections import deque
 import json
 import logging
 import os
@@ -133,6 +135,42 @@ class ReceptioAgent(Agent):
     def __init__(self, brain: Brain) -> None:
         super().__init__(instructions="Recepționer. Răspunsurile vin din orchestrator.")
         self.brain = brain
+        #: The caller's audio of the last few seconds, for the name re-hearing.
+        self.heard_audio: deque[tuple[float, rtc.AudioFrame]] = deque()
+        #: When she last stopped speaking, and when the caller last started.
+        self.listening_since: float | None = None
+        self.caller_started: float | None = None
+
+    def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
+        async def keep(frames: AsyncIterable[rtc.AudioFrame]) -> AsyncIterable[rtc.AudioFrame]:
+            async for frame in frames:
+                now = time.monotonic()
+                self.heard_audio.append((now, frame))
+                while now - self.heard_audio[0][0] > NAME_AUDIO_KEEP:
+                    self.heard_audio.popleft()
+                yield frame
+
+        return Agent.default.stt_node(self, keep(audio), model_settings)
+
+    async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
+        """An answer to "what name?" is heard again by a transcriber that knows Romanian names.
+
+        14 Oct, his call: Deepgram wrote "Alexandru Ciobanu" as "Alexandru,
+        săptămâni", then "Săptămâna", and the booking went in under that.
+        On Romanian names spoken on a phone line it got 6 of 16 right,
+        ElevenLabs Scribe 14 (Cartesia's Whisper 12).
+        """
+        asked = _last_assistant_said(turn_ctx)
+        if not asked or not ASKS_NAME.search(asked) or CONFIRMS_NAME.search(asked) or not settings.elevenlabs_api_key:
+            return
+        starts = [t for t in (self.listening_since, self.caller_started) if t]
+        since = min(starts) if starts else time.monotonic() - NAME_AUDIO_KEEP
+        frames = [f for t, f in self.heard_audio if t >= since - 0.3]
+        t0 = time.monotonic()
+        heard = await _scribe(frames)
+        logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, new_message.text_content, heard)
+        if heard:
+            new_message.content = [heard]
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
         silent = 0.0
@@ -156,6 +194,59 @@ class ReceptioAgent(Agent):
     ) -> AsyncIterable[str | FlushSentinel]:
         async for piece in self.brain.reply(_messages(chat_ctx)):
             yield FlushSentinel() if piece is FLUSH else piece
+
+
+#: Seconds of the caller's audio kept for the name re-hearing.
+NAME_AUDIO_KEEP = 12.0
+#: She has just asked for the caller's name ("Pe ce nume…?", "numele complet?").
+ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
+#: …but not "Pe numele Alexandru Ciobanu, da?": a yes is expected there.
+CONFIRMS_NAME = re.compile(r"pe numele [^?]*, da\?", re.IGNORECASE)
+
+
+def _last_assistant_said(chat_ctx: llm.ChatContext) -> str | None:
+    for item in reversed(chat_ctx.items):
+        if getattr(item, "type", None) == "message" and item.role == "assistant" and item.text_content:
+            return item.text_content
+    return None
+
+
+async def _scribe(frames: list[rtc.AudioFrame]) -> str | None:
+    """ElevenLabs Scribe on these frames; None if it fails or takes too long."""
+    if not frames:
+        return None
+    import io
+    import wave
+
+    import aiohttp
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(frames[0].num_channels)
+        w.setsampwidth(2)
+        w.setframerate(frames[0].sample_rate)
+        for f in frames:
+            w.writeframes(f.data.tobytes())
+    form = aiohttp.FormData()
+    form.add_field("file", buf.getvalue(), filename="name.wav", content_type="audio/wav")
+    form.add_field("model_id", "scribe_v1")
+    form.add_field("language_code", "ron")
+    form.add_field("tag_audio_events", "false")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3.0)) as http:
+            async with http.post(
+                "https://api.elevenlabs.io/v1/speech-to-text",
+                headers={"xi-api-key": settings.elevenlabs_api_key},
+                data=form,
+            ) as r:
+                if r.status != 200:
+                    logger.warning("scribe: %s %s", r.status, (await r.text())[:200])
+                    return None
+                text = ((await r.json()).get("text") or "").strip()
+                return text or None
+    except Exception:
+        logger.warning("scribe failed", exc_info=True)
+        return None
 
 
 async def _with_phonemes(text: AsyncIterable[str]) -> AsyncIterable[str]:
@@ -261,8 +352,10 @@ def _stt(line: Line, vad):
 
 def _keyterms(line: Line) -> list[str]:
     """The words Deepgram should expect: services, doctors' surnames, booking words."""
-    terms = [w.replace("Dr. ", "") for w in line.vocabulary]
-    terms += ["săptămâna asta", "săptămâna viitoare", "mâine", "poimâine", "după-amiază", "dimineață"]
+    # Only the clinic's own words. Everyday words pull everything towards
+    # them: with "săptămâna asta" in the list, "Ciobanu" came back
+    # "săptămâni" and "Săptămâna" (14 Oct, his call).
+    terms = [w.replace("Dr. ", "") for w in line.vocabulary if w.lower() not in ("programare", "reprogramare", "anulare")]
     seen, out = set(), []
     for t in terms:
         if t.lower() not in seen:
@@ -525,6 +618,7 @@ async def answer(ctx: JobContext) -> None:
         user_away_timeout=AWAY_AFTER,
     )
 
+    receptionist = ReceptioAgent(brain)
     hangup = asyncio.Event()
     away_count = 0
     stopped_at: float | None = None
@@ -534,6 +628,7 @@ async def answer(ctx: JobContext) -> None:
         nonlocal away_count, stopped_at
         if ev.new_state == "speaking":
             away_count = 0
+            receptionist.caller_started = time.monotonic()
         elif ev.new_state == "listening" and ev.old_state == "speaking":
             stopped_at = time.monotonic()
         elif ev.new_state == "away":
@@ -553,6 +648,8 @@ async def answer(ctx: JobContext) -> None:
         if ev.new_state == "speaking" and stopped_at is not None:
             logger.info("phone gap call=%s caller-stopped→she-speaks=%.2fs", call_id, time.monotonic() - stopped_at)
             stopped_at = None
+        if ev.old_state == "speaking" and ev.new_state != "speaking":
+            receptionist.listening_since = time.monotonic()
         # Once her goodbye has been spoken through, not when it was cut off.
         if ev.old_state == "speaking" and ev.new_state == "listening" and brain.hangup_after:
             hangup.set()
@@ -606,7 +703,7 @@ async def answer(ctx: JobContext) -> None:
     ctx.add_shutdown_callback(lambda: _cancel(warm))
 
     await session.start(
-        agent=ReceptioAgent(brain),
+        agent=receptionist,
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
