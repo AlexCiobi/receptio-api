@@ -192,11 +192,29 @@ def first_clause(text: str) -> int:
     return cut + 1 if cut + 1 >= FIRST_CLAUSE else 0
 
 
-def spoken_form(text: str, replacements: dict[str, str]) -> str:
+def spoken_form(text: str, replacements: dict[str, str], phonemes: bool = False) -> str:
     """The text as the voice should read it: "Dr." -> "doctor", "DentPlus" -> "Dent plus"."""
     for written, said in replacements.items():
         text = text.replace(written, said)
+    if phonemes:
+        for pattern, sounds in PHONEMES:
+            text = pattern.sub(sounds, text)
     return text
+
+
+def _ipa(*words: str) -> str:
+    return " ".join("<<" + "|".join(w.split()) + ">>" for w in words)
+
+
+#: Words Cartesia's Romanian voice says wrong, given as sounds with the stress
+#: marked (Cartesia's inline phonemes). 14 Oct, his call: "detaaartraj" and
+#: "Deent plus", both drawn out; the same text sent whole sounded right.
+PHONEMES = [
+    (re.compile(r"\b[Dd]etartrajului\b"), _ipa("d e t a r ˈ t r a ʒ u l u j")),
+    (re.compile(r"\b[Dd]etartrajul\b"), _ipa("d e t a r ˈ t r a ʒ u l")),
+    (re.compile(r"\b[Dd]etartraj\b"), _ipa("d e t a r ˈ t r a ʒ")),
+    (re.compile(r"\bDent plus\b"), _ipa("ˈ d e n t", "ˈ p l u s")),
+]
 
 
 class Brain:
@@ -209,12 +227,14 @@ class Brain:
         call_id: str,
         caller: str | None,
         replacements: dict[str, str] | None = None,
+        phonemes: bool = False,
     ) -> None:
         self.orchestrator = orchestrator
         self.business_id = business_id
         self.call_id = call_id
         self.caller = caller
         self.replacements = replacements or {}
+        self.phonemes = phonemes
         #: Set once a goodbye has gone out: the agent hangs up after it is heard.
         self.hangup_after = False
 
@@ -240,7 +260,7 @@ class Brain:
             await store.append(ctx, role="assistant", content=[{"type": "text", "text": greeting}], text=greeting)
 
     def _say(self, text: str) -> str:
-        return spoken_form(text, self.replacements)
+        return spoken_form(text, self.replacements, self.phonemes)
 
     async def reply(self, messages: list[dict[str, Any]]) -> AsyncIterator[Any]:
         """What the receptionist says to the caller's latest turn.

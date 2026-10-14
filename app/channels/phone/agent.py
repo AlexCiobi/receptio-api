@@ -60,7 +60,7 @@ from livekit.agents.vad import VADEventType
 from livekit.plugins import noise_cancellation, silero
 
 from app import db
-from app.channels.phone.brain import FLUSH, Brain
+from app.channels.phone.brain import FLUSH, Brain, spoken_form
 from app.channels.voice.llm import SIGN_OFF, STILL_THERE
 from app.config import settings
 from app.core.deps import Dependencies
@@ -137,6 +137,10 @@ class ReceptioAgent(Agent):
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
         silent = 0.0
         started = False
+        if settings.phone_tts == "cartesia":
+            # Only the voice gets the marked sounds; the call's history, the
+            # model and the transcript keep the plain words.
+            text = _with_phonemes(text)
         async for frame in Agent.default.tts_node(self, text, model_settings):
             duration = frame.samples_per_channel / frame.sample_rate
             if _rms(frame) < SILENT_RMS:
@@ -152,6 +156,11 @@ class ReceptioAgent(Agent):
     ) -> AsyncIterable[str | FlushSentinel]:
         async for piece in self.brain.reply(_messages(chat_ctx)):
             yield FlushSentinel() if piece is FLUSH else piece
+
+
+async def _with_phonemes(text: AsyncIterable[str]) -> AsyncIterable[str]:
+    async for piece in text:
+        yield spoken_form(piece, {}, phonemes=True) if isinstance(piece, str) else piece
 
 
 def _stt(line: Line, vad):
@@ -235,6 +244,9 @@ def _stt(line: Line, vad):
             interim_results=True,
             endpointing_ms=25,
             filler_words=False,
+            # The clinic's own words: on 14 Oct "un detartraj săptămâna asta"
+            # came back "la unde tear tragi subțuna asta".
+            keyterm=_keyterms(line),
         )
     inference_stt._resolve_vad_for_model = lambda model, v: v
     return inference.STT(
@@ -245,6 +257,18 @@ def _stt(line: Line, vad):
         extra_kwargs={"endpointing": 25, "interim_results": True, "filler_words": False},
         vad=vad,
     )
+
+
+def _keyterms(line: Line) -> list[str]:
+    """The words Deepgram should expect: services, doctors' surnames, booking words."""
+    terms = [w.replace("Dr. ", "") for w in line.vocabulary]
+    terms += ["săptămâna asta", "săptămâna viitoare", "mâine", "poimâine", "după-amiază", "dimineață"]
+    seen, out = set(), []
+    for t in terms:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out[:50]
 
 
 def _finalize_on_vad(stream, vad):
