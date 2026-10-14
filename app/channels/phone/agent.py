@@ -185,12 +185,25 @@ class ReceptioAgent(Agent):
         return events()
 
     def _awaiting_name(self) -> bool:
+        """She has just asked for a name, or offered hours: the answer must be heard exactly.
+
+        14 Oct, his call: "la 12 și jumătate" came back from Deepgram as "la
+        12 minute" and 12:00 was booked. Times get the same re-hearing as names.
+        """
         asked = _last_assistant_said(self.chat_ctx)
-        return bool(asked and ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked))
+        if not asked or not asked.rstrip().endswith("?"):
+            return False
+        if ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked):
+            return True
+        return bool(OFFERS_TIME.search(asked))
 
     async def _reheard(self, ev: stt.SpeechEvent) -> stt.SpeechEvent:
-        starts = [t for t in (self.segment_since, self.listening_since) if t]
-        since = max(starts) if starts else time.monotonic() - NAME_AUDIO_KEEP
+        # From when she stopped (or the caller started over her, if earlier),
+        # but after a piece already re-heard on this turn.
+        began = [t for t in (self.listening_since, self.caller_started) if t]
+        since = min(began) if began else time.monotonic() - NAME_AUDIO_KEEP
+        if self.segment_since:
+            since = max(since, self.segment_since)
         frames = [f for t, f in self.heard_audio if t >= since - 0.3]
         self.segment_since = time.monotonic()
         t0 = time.monotonic()
@@ -243,6 +256,12 @@ def without_fillers(text: str) -> str:
 NAME_AUDIO_KEEP = 12.0
 #: She has just asked for the caller's name ("Pe ce nume…?", "numele complet?").
 ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
+#: She offered hours or asked for one ("la douăsprezece sau la douăsprezece și jumătate", "La ce oră?").
+OFFERS_TIME = re.compile(
+    r"\b(oră|ora|ore|jumătate|nouă|zece|unsprezece|douăsprezece|treisprezece|paisprezece|"
+    r"cincisprezece|șaisprezece|șaptesprezece|optsprezece)\b",
+    re.IGNORECASE,
+)
 #: …but not "Pe numele Alexandru Ciobanu, da?": a yes is expected there.
 CONFIRMS_NAME = re.compile(r"pe numele [^?]*, da\?", re.IGNORECASE)
 
