@@ -167,7 +167,7 @@ class ReceptioAgent(Agent):
 
         async def events():
             async for ev in Agent.default.stt_node(self, keep(audio), model_settings):
-                if isinstance(ev, stt.SpeechEvent) and settings.elevenlabs_api_key and self._awaiting_name():
+                if isinstance(ev, stt.SpeechEvent) and settings.phone_stt != "elevenlabs" and settings.elevenlabs_api_key and self._awaiting_name():
                     if ev.type in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.PREFLIGHT_TRANSCRIPT):
                         continue
                     if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT and ev.alternatives and ev.alternatives[0].text.strip():
@@ -340,6 +340,23 @@ def _stt(line: Line, vad):
     # never read as silence to Deepgram; the "session.finalize" LiveKit sends
     # at the end of a stream returned it in 30 ms. LiveKit only allows this
     # for Speechmatics; the gateway honours it for Deepgram too.
+    if settings.phone_stt == "elevenlabs" and settings.elevenlabs_api_key:
+        # 14 Oct: Deepgram heard "12 și jumătate" as "12 minute", "costă" as
+        # "cozi", "treisprezece" as "ce expresie" and names wrong (6 of 16);
+        # ElevenLabs Scribe got 14 of 16 names. Its realtime model, finalized
+        # on our VAD like Deepgram (a flush is its "commit").
+        from livekit.plugins import elevenlabs
+
+        class OwnScribe(elevenlabs.STT):
+            def stream(self, **kwargs):
+                return _finalize_on_vad(super().stream(**kwargs), vad)
+
+        return OwnScribe(
+            api_key=settings.elevenlabs_api_key,
+            model="scribe_v2_realtime",
+            language_code="ro",
+            keyterms=_keyterms(line),
+        )
     if settings.deepgram_api_key:
         # The same model and settings on our own Deepgram account: LiveKit's
         # inference credit ran out on 13 Oct and every transcription got 429.
