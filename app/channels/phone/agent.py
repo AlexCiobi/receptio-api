@@ -323,7 +323,7 @@ def _tts():
             language="ro",
             voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
         ), inference.TTS(model="cartesia/sonic-3", voice=settings.phone_voice, language="ro")])
-    if settings.elevenlabs_api_key:
+    if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key:
         # 13 Oct: LiveKit's credit and our Cartesia account both spent, his
         # voice locked behind ElevenLabs' paid plan. One of ElevenLabs' own
         # voices works on the free plan: the line speaks until he pays, then
@@ -356,7 +356,9 @@ def _tts():
             # A touch quicker: at 1.0 Andrada left ~1s between sentences.
             speed=1.05,
         )
-        return tts.FallbackAdapter([gateway, own])
+        # Our own account first: the gateway spends LiveKit's inference
+        # credit, which since 14 Oct is kept for the fast model.
+        return tts.FallbackAdapter([own, gateway])
     return gateway
 
 
