@@ -156,6 +156,9 @@ class ReceptioAgent(Agent):
         #: own speech as learnt from accepted turns.
         self.levels: deque[tuple[float, float]] = deque()
         self.caller_level: float | None = None
+        #: (from, to, RMS) in seconds of audio given to the transcriber.
+        self.word_levels: deque[tuple[float, float, float]] = deque()
+        self.audio_pos = 0.0
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
         """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
@@ -173,7 +176,15 @@ class ReceptioAgent(Agent):
             async for frame in frames:
                 now = time.monotonic()
                 self.heard_audio.append((now, frame))
-                self.levels.append((now, _level(frame)))
+                level = _level(frame)
+                self.levels.append((now, level))
+                # The same loudness on the transcriber's own clock (seconds of
+                # audio it was given), where its word timings live.
+                duration = frame.samples_per_channel / frame.sample_rate
+                self.word_levels.append((self.audio_pos, self.audio_pos + duration, level))
+                self.audio_pos += duration
+                while self.word_levels and self.audio_pos - self.word_levels[0][0] > NAME_AUDIO_KEEP:
+                    self.word_levels.popleft()
                 while now - self.heard_audio[0][0] > NAME_AUDIO_KEEP:
                     self.heard_audio.popleft()
                 while now - self.levels[0][0] > NAME_AUDIO_KEEP:
@@ -190,7 +201,8 @@ class ReceptioAgent(Agent):
                         continue
                     # A voice much quieter than the caller's is someone near
                     # them, not the caller: it neither stops her nor makes a turn.
-                    if not self._loud_enough(ev, said):
+                    said = self._callers_words(ev, said)
+                    if not said or not self._loud_enough(ev, said):
                         continue
                     if said != ev.alternatives[0].text:
                         ev = replace(ev, alternatives=[replace(ev.alternatives[0], text=said), *ev.alternatives[1:]])
@@ -202,6 +214,32 @@ class ReceptioAgent(Agent):
                 yield ev
 
         return events()
+
+    def _callers_words(self, ev: stt.SpeechEvent, said: str) -> str:
+        """The final text without the words said much quieter than the caller.
+
+        A voice near the caller can land in the same transcript as the
+        caller's own question ("…ai luat pâinea? Bine, vin imediat. Aveți loc
+        liber mâine?"). Deepgram times every word; each word's loudness is
+        measured on the audio it covers.
+        """
+        words = ev.alternatives[0].words or []
+        if ev.type != stt.SpeechEventType.FINAL_TRANSCRIPT or not self.caller_level or not words:
+            return said
+        kept, dropped = [], []
+        for w in words:
+            start, end = getattr(w, "start_time", None), getattr(w, "end_time", None)
+            if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or end <= start:
+                return said
+            covered = sorted(v for a, b, v in self.word_levels if b > start and a < end)
+            if not covered:
+                return said
+            level = covered[int(len(covered) * 0.9) - 1 if len(covered) > 1 else 0]
+            (kept if level >= QUIET_VOICE * self.caller_level else dropped).append(str(w))
+        if not dropped:
+            return said
+        logger.info("quiet words dropped: %r kept %r", " ".join(dropped), " ".join(kept))
+        return without_fillers(" ".join(kept))
 
     def _loud_enough(self, ev: stt.SpeechEvent, said: str) -> bool:
         """Whether this transcript came from the caller, judged by loudness.
