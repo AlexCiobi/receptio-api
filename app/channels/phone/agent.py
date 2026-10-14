@@ -167,6 +167,14 @@ class ReceptioAgent(Agent):
 
         async def events():
             async for ev in Agent.default.stt_node(self, keep(audio), model_settings):
+                if isinstance(ev, stt.SpeechEvent) and ev.alternatives:
+                    # Sounds written down as words ("Ă, ă-", "Eee?", "Hă?") are
+                    # not words: they neither stop her nor make a turn.
+                    said = without_fillers(ev.alternatives[0].text)
+                    if not said:
+                        continue
+                    if said != ev.alternatives[0].text:
+                        ev = replace(ev, alternatives=[replace(ev.alternatives[0], text=said), *ev.alternatives[1:]])
                 if isinstance(ev, stt.SpeechEvent) and settings.phone_stt != "elevenlabs" and settings.elevenlabs_api_key and self._awaiting_name():
                     if ev.type in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.PREFLIGHT_TRANSCRIPT):
                         continue
@@ -215,6 +223,20 @@ class ReceptioAgent(Agent):
     ) -> AsyncIterable[str | FlushSentinel]:
         async for piece in self.brain.reply(_messages(chat_ctx)):
             yield FlushSentinel() if piece is FLUSH else piece
+
+
+#: A hesitation or a noise written down as a word: "ă", "ăăă", "eee", "hă",
+#: "hmm", "mmm", "aaa", "ooo". 14 Oct, his call with his mother making noises
+#: on purpose: Scribe wrote "Ă, ă-", "Eee?", "Hă?", each one cut her off or
+#: opened a turn of its own (Deepgram's filler_words=False dropped these).
+_FILLER = re.compile(r"^(?:ă+|â+|î+|e{2,}h?|a{2,}h?|o{2,}|u{2,}|[aăeu]h+|h+[ăaeâm]*|h?m{2,}|hm+|ăhm*|uhm*)$", re.IGNORECASE)
+
+
+def without_fillers(text: str) -> str:
+    """The text without hesitations and noises; "" if nothing else was said."""
+    kept = [w for w in text.split() if not _FILLER.match(re.sub(r"[^\w]", "", w) or "ă")]
+    out = " ".join(kept).strip(" ,-–")
+    return out if re.search(r"\w", out) else ""
 
 
 #: Seconds of the caller's audio kept for the name re-hearing.
