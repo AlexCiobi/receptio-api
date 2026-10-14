@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.repos import KnowledgeBaseRepo
+from app.config import settings
 from app.voice.assistant import ANNOUNCEMENT, _vocabulary, spoken_name
 
 
@@ -40,7 +41,7 @@ async def line_for(business_id: str, kb_repo: KnowledgeBaseRepo | None = None) -
     return Line(
         business_id=business_id,
         name=kb.name,
-        greeting=f"{ANNOUNCEMENT} {greeting}",
+        greeting=f"{ANNOUNCEMENT} {greeting}" if settings.phone_announcement else greeting,
         vocabulary=_vocabulary(kb),
         context={
             "domain": "recepție telefonică, programări",

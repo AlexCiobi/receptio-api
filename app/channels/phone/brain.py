@@ -213,7 +213,9 @@ PHONEMES = [
     (re.compile(r"\b[Dd]etartrajului\b"), _ipa("d e t a r ˈ t r a ʒ u l u j")),
     (re.compile(r"\b[Dd]etartrajul\b"), _ipa("d e t a r ˈ t r a ʒ u l")),
     (re.compile(r"\b[Dd]etartraj\b"), _ipa("d e t a r ˈ t r a ʒ")),
-    (re.compile(r"\bDent plus\b"), _ipa("ˈ d e n t", "ˈ p l u s")),
+    # "Dent" only: with "plus" in phonemes too, his next call heard "Dent plas";
+    # as plain text "plus" was always right.
+    (re.compile(r"\bDent plus\b"), _ipa("ˈ d e n t") + " plus"),
 ]
 
 

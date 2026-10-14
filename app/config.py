@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     #: The voice: "cartesia" (Sonic 3 in Romanian through LiveKit's credit)
     #: until ElevenLabs is available, then "elevenlabs" with `voice_id`.
     phone_tts: str = "cartesia"
+    #: Whether our own line opens with ANNOUNCEMENT (AI + recording notice).
+    #: Off on the demo line since 14 Oct, his call: the sentence costs time
+    #: and voice credit on every call. A real client's line needs it back
+    #: (AI Act transparency, recording consent).
+    phone_announcement: bool = True
     #: The model for lean turns on our own voice line (LiveKit Inference id);
     #: empty = Claude for everything. gpt-4.1 since 13 Oct: gpt-5.4-mini, a
     #: little faster, read its own four offers as all that was free ("mai
