@@ -109,6 +109,16 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # --- the Analyst (app/analyst), the dashboard's paid tab ---
+    #: The strongest model: an answer the owner acts on is worth its cost
+    #: (measured per question in analyst_messages.usage).
+    analyst_model: str = "claude-opus-5-5"
+    analyst_effort: str = "high"
+    #: Shared with the dashboard's server (Next route /api/analist), which
+    #: vouches for the business of the logged-in user. Empty: the routes
+    #: refuse every request.
+    analyst_proxy_secret: str = ""
+
     def model_for(self, channel: str) -> str:
         return self.voice_model if channel == "voice" else self.model
 

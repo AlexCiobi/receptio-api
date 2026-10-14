@@ -12,6 +12,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import db
+from app.analyst.agent import Analyst
+from app.analyst.router import router as analyst_router
 from app.channels.voice.llm import router as voice_llm_router
 from app.channels.voice.router import router as voice_router
 from app.channels.web.router import router as web_router
@@ -73,6 +75,7 @@ async def lifespan(app: FastAPI):
             booking=InternalBooking(),
         )
     )
+    app.state.analyst = Analyst()
 
     # Sandboxes that fell due while the host was asleep. The outbox would get
     # to them too, but not before a visitor with a stale key had hit a 404
@@ -116,6 +119,7 @@ app.include_router(voice_router)
 app.include_router(voice_llm_router)
 app.include_router(web_router)
 app.include_router(playground_router)
+app.include_router(analyst_router)
 
 
 @app.get("/health")
