@@ -159,9 +159,6 @@ class ReceptioAgent(Agent):
         #: (from, to, RMS) in seconds of audio given to the transcriber.
         self.word_levels: deque[tuple[float, float, float]] = deque()
         self.audio_pos = 0.0
-        #: Scribe started the moment the caller stopped, while Deepgram is
-        #: still finalizing; (when, task).
-        self.early_scribe: tuple[float, asyncio.Task] | None = None
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
         """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
@@ -287,39 +284,12 @@ class ReceptioAgent(Agent):
             since = max(since, self.segment_since)
         return [f for t, f in self.heard_audio if t >= since - 0.3]
 
-    def caller_stopped(self) -> None:
-        """Start the re-hearing the moment the caller stops, not once Deepgram's final is in.
-
-        16 Oct, his call: the turns after "what name?" and after offered hours
-        waited for Deepgram's final (0.24-0.38s) and then for Scribe
-        (0.8-1.1s), one after the other.
-        """
-        self.cancel_early_scribe()
-        if settings.phone_stt != "elevenlabs" and settings.elevenlabs_api_key and self._awaiting_name():
-            self.early_scribe = (time.monotonic(), asyncio.create_task(_scribe(self._answer_frames())))
-
-    def cancel_early_scribe(self) -> None:
-        """The caller speaks again, or she does: an early re-hearing no longer covers the answer."""
-        if self.early_scribe:
-            self.early_scribe[1].cancel()
-            self.early_scribe = None
-
     async def _reheard(self, ev: stt.SpeechEvent) -> stt.SpeechEvent:
-        early, self.early_scribe = self.early_scribe, None
-        final_at = time.monotonic()
-        if early and final_at - early[0] < EARLY_SCRIBE_FOR:
-            started, task = early
-        else:
-            if early:
-                early[1].cancel()
-            started, task = final_at, asyncio.ensure_future(_scribe(self._answer_frames()))
-        self.segment_since = final_at
-        heard = await task
+        frames = self._answer_frames()
+        self.segment_since = t0 = time.monotonic()
+        heard = await _scribe(frames)
         alt = ev.alternatives[0]
-        logger.info(
-            "name re-heard in %.2fs, %.2fs after the final: deepgram=%r scribe=%r",
-            time.monotonic() - started, time.monotonic() - final_at, alt.text, heard,
-        )
+        logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, alt.text, heard)
         if not heard:
             return ev
         return replace(ev, alternatives=[replace(alt, text=heard), *ev.alternatives[1:]])
@@ -371,9 +341,6 @@ ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
 QUIET_VOICE = 0.45
 #: Inside a transcript, only this many quiet words in a row are someone else.
 QUIET_RUN = 3
-#: Deepgram's final comes ~0.3s after the caller stops; an early re-hearing
-#: older than this belongs to something else.
-EARLY_SCRIBE_FOR = 2.5
 #: The longest a turn waits for a re-hearing.
 SCRIBE_WAIT = 1.8
 
@@ -931,10 +898,8 @@ async def answer(ctx: JobContext) -> None:
         if ev.new_state == "speaking":
             away_count = 0
             receptionist.caller_started = time.monotonic()
-            receptionist.cancel_early_scribe()
         elif ev.new_state == "listening" and ev.old_state == "speaking":
             stopped_at = time.monotonic()
-            receptionist.caller_stopped()
         elif ev.new_state == "away":
             away_count += 1
             if away_count == 1:
@@ -955,7 +920,6 @@ async def answer(ctx: JobContext) -> None:
         if ev.old_state == "speaking" and ev.new_state != "speaking":
             receptionist.listening_since = time.monotonic()
             receptionist.segment_since = None
-            receptionist.cancel_early_scribe()
         # Once her goodbye has been spoken through, not when it was cut off.
         if ev.old_state == "speaking" and ev.new_state == "listening" and brain.hangup_after:
             hangup.set()
