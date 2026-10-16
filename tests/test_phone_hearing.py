@@ -1,0 +1,29 @@
+"""When the phone line re-hears an answer, and which quiet words it takes out."""
+
+from app.channels.phone.agent import quiet_phrases, wants_exact_answer
+
+
+def test_name_and_hours_are_re_heard():
+    assert wants_exact_answer("Pe ce nume fac programarea?")
+    assert wants_exact_answer("Luni avem liber oricând între ora nouă și ora optsprezece și jumătate. La ce oră doriți?")
+    assert wants_exact_answer("La douăsprezece sau la douăsprezece și jumătate?")
+
+
+def test_not_after_a_booking_or_anything_else():
+    # 16 Oct, his call: this re-heard his next question for nothing.
+    assert not wants_exact_answer(
+        "Gata, v-am programat la consultație luni, nouăsprezece octombrie, la zece, cu Dr. Ionescu, "
+        "pe numele Alexandru Ciobanu. Mai aveți alte întrebări?"
+    )
+    assert not wants_exact_answer("Consultația costă două sute de lei. Vă mai pot ajuta cu ceva?")
+    assert not wants_exact_answer("Pe numele Alexandru Ciobanu, da?")
+    assert not wants_exact_answer("Bună ziua, Clinica DentPlus.")
+
+
+def test_only_a_quiet_phrase_is_taken_out():
+    # "Cât caută și că durează consultația?": two of his own words came out quiet.
+    assert quiet_phrases([False, False, True, False, False, True]) == [False] * 6
+    # "Ai luat pâinea? Aveți loc mâine?": the voice nearby is a phrase.
+    assert quiet_phrases([True, True, True, False, False, False]) == [True, True, True, False, False, False]
+    assert quiet_phrases([False, True, True, True, True]) == [False, True, True, True, True]
+    assert quiet_phrases([]) == []

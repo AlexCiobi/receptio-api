@@ -159,6 +159,9 @@ class ReceptioAgent(Agent):
         #: (from, to, RMS) in seconds of audio given to the transcriber.
         self.word_levels: deque[tuple[float, float, float]] = deque()
         self.audio_pos = 0.0
+        #: Scribe started the moment the caller stopped, while Deepgram is
+        #: still finalizing; (when, task).
+        self.early_scribe: tuple[float, asyncio.Task] | None = None
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
         """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
@@ -226,7 +229,7 @@ class ReceptioAgent(Agent):
         words = ev.alternatives[0].words or []
         if ev.type != stt.SpeechEventType.FINAL_TRANSCRIPT or not self.caller_level or not words:
             return said
-        kept, dropped = [], []
+        quiet = []
         for w in words:
             start, end = getattr(w, "start_time", None), getattr(w, "end_time", None)
             if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or end <= start:
@@ -235,7 +238,10 @@ class ReceptioAgent(Agent):
             if not covered:
                 return said
             level = covered[int(len(covered) * 0.9) - 1 if len(covered) > 1 else 0]
-            (kept if level >= QUIET_VOICE * self.caller_level else dropped).append(str(w))
+            quiet.append(level < QUIET_VOICE * self.caller_level)
+        drop = quiet_phrases(quiet)
+        kept = [str(w) for w, d in zip(words, drop) if not d]
+        dropped = [str(w) for w, d in zip(words, drop) if d]
         if not dropped:
             return said
         logger.info("quiet words dropped: %r kept %r", " ".join(dropped), " ".join(kept))
@@ -270,26 +276,50 @@ class ReceptioAgent(Agent):
         14 Oct, his call: "la 12 și jumătate" came back from Deepgram as "la
         12 minute" and 12:00 was booked. Times get the same re-hearing as names.
         """
-        asked = _last_assistant_said(self.chat_ctx)
-        if not asked or not asked.rstrip().endswith("?"):
-            return False
-        if ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked):
-            return True
-        return bool(OFFERS_TIME.search(asked))
+        return wants_exact_answer(_last_assistant_said(self.chat_ctx))
 
-    async def _reheard(self, ev: stt.SpeechEvent) -> stt.SpeechEvent:
+    def _answer_frames(self) -> list[rtc.AudioFrame]:
         # From when she stopped (or the caller started over her, if earlier),
         # but after a piece already re-heard on this turn.
         began = [t for t in (self.listening_since, self.caller_started) if t]
         since = min(began) if began else time.monotonic() - NAME_AUDIO_KEEP
         if self.segment_since:
             since = max(since, self.segment_since)
-        frames = [f for t, f in self.heard_audio if t >= since - 0.3]
-        self.segment_since = time.monotonic()
-        t0 = time.monotonic()
-        heard = await _scribe(frames)
+        return [f for t, f in self.heard_audio if t >= since - 0.3]
+
+    def caller_stopped(self) -> None:
+        """Start the re-hearing the moment the caller stops, not once Deepgram's final is in.
+
+        16 Oct, his call: the turns after "what name?" and after offered hours
+        waited for Deepgram's final (0.24-0.38s) and then for Scribe
+        (0.8-1.1s), one after the other.
+        """
+        self.cancel_early_scribe()
+        if settings.phone_stt != "elevenlabs" and settings.elevenlabs_api_key and self._awaiting_name():
+            self.early_scribe = (time.monotonic(), asyncio.create_task(_scribe(self._answer_frames())))
+
+    def cancel_early_scribe(self) -> None:
+        """The caller speaks again, or she does: an early re-hearing no longer covers the answer."""
+        if self.early_scribe:
+            self.early_scribe[1].cancel()
+            self.early_scribe = None
+
+    async def _reheard(self, ev: stt.SpeechEvent) -> stt.SpeechEvent:
+        early, self.early_scribe = self.early_scribe, None
+        final_at = time.monotonic()
+        if early and final_at - early[0] < EARLY_SCRIBE_FOR:
+            started, task = early
+        else:
+            if early:
+                early[1].cancel()
+            started, task = final_at, asyncio.ensure_future(_scribe(self._answer_frames()))
+        self.segment_since = final_at
+        heard = await task
         alt = ev.alternatives[0]
-        logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, alt.text, heard)
+        logger.info(
+            "name re-heard in %.2fs, %.2fs after the final: deepgram=%r scribe=%r",
+            time.monotonic() - started, time.monotonic() - final_at, alt.text, heard,
+        )
         if not heard:
             return ev
         return replace(ev, alternatives=[replace(alt, text=heard), *ev.alternatives[1:]])
@@ -339,6 +369,11 @@ ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
 #: A transcript whose speech is under this share of the caller's own level
 #: is someone near the caller (~7 dB quieter or more).
 QUIET_VOICE = 0.45
+#: Inside a transcript, only this many quiet words in a row are someone else.
+QUIET_RUN = 3
+#: Deepgram's final comes ~0.3s after the caller stops; an early re-hearing
+#: older than this belongs to something else.
+EARLY_SCRIBE_FOR = 2.5
 
 #: She offered hours or asked for one ("la douăsprezece sau la douăsprezece și jumătate", "La ce oră?").
 OFFERS_TIME = re.compile(
@@ -348,6 +383,45 @@ OFFERS_TIME = re.compile(
 )
 #: …but not "Pe numele Alexandru Ciobanu, da?": a yes is expected there.
 CONFIRMS_NAME = re.compile(r"pe numele [^?]*, da\?", re.IGNORECASE)
+#: …nor after a booking done or "anything else?": a new question comes next.
+DONE_ASKING = re.compile(
+    r"\b(v-am programat|v-am mutat|am mutat|am anulat)\b|\b(mai aveți|mai doriți|vă mai pot)\b[^.!?]*\?\s*$",
+    re.IGNORECASE,
+)
+
+
+def wants_exact_answer(asked: str | None) -> bool:
+    """Whether her last line asked for a name or offered hours (see `_awaiting_name`)."""
+    if not asked or not asked.rstrip().endswith("?"):
+        return False
+    # 16 Oct, his call: "Gata, v-am programat… la zece… Mai aveți alte
+    # întrebări?" counted as offering an hour; his next question waited
+    # 0.8s for a re-hearing it did not need.
+    if DONE_ASKING.search(asked):
+        return False
+    if ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked):
+        return True
+    return bool(OFFERS_TIME.search(asked))
+
+
+def quiet_phrases(quiet: list[bool]) -> list[bool]:
+    """Which words to take out: runs of at least QUIET_RUN quiet words.
+
+    16 Oct, his call: "și" and "consultația?" of his own "Cât costă și cât
+    durează consultația?" came out quiet (a word in passing, the end of the
+    sentence trailing off) and were taken out. Someone nearby says a phrase
+    ("ai luat pâinea?").
+    """
+    drop = [False] * len(quiet)
+    i = 0
+    while i < len(quiet):
+        j = i
+        while j < len(quiet) and quiet[j]:
+            j += 1
+        if j - i >= QUIET_RUN:
+            drop[i:j] = [True] * (j - i)
+        i = max(j, i + 1)
+    return drop
 
 
 def _last_assistant_said(chat_ctx: llm.ChatContext) -> str | None:
@@ -587,6 +661,50 @@ def _elevenlabs_ready() -> bool:
 
 
 _EL_READY: bool | None = None
+
+
+def _cartesia_ready() -> bool:
+    """Whether our own Cartesia account still has credit.
+
+    16 Oct, his call: the free plan's credit was spent ("Model credits limit
+    reached", 402). Every sentence went to Cartesia first, failed, then to
+    the gateway; the greeting came ~0.75s late. Tried once per process (a
+    two-letter line), so the account is used again by itself once its
+    credit renews.
+    """
+    global _CARTESIA_READY
+    if _CARTESIA_READY is None:
+        import urllib.error
+        import urllib.request
+
+        req = urllib.request.Request(
+            "https://api.cartesia.ai/tts/bytes",
+            data=json.dumps({
+                "model_id": "sonic-3",
+                "transcript": "Da.",
+                "voice": {"mode": "id", "id": settings.phone_voice},
+                "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": 16000},
+                "language": "ro",
+            }).encode(),
+            headers={
+                "X-API-Key": settings.cartesia_api_key,
+                "Cartesia-Version": "2025-04-16",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                _CARTESIA_READY = r.status == 200
+        except urllib.error.HTTPError as e:
+            logger.warning("own Cartesia not usable (%s): the gateway speaks first", e.code)
+            _CARTESIA_READY = False
+        except Exception:
+            logger.warning("own Cartesia check failed: the gateway speaks first", exc_info=True)
+            _CARTESIA_READY = False
+    return _CARTESIA_READY
+
+
+_CARTESIA_READY: bool | None = None
 #: "Alice", one of ElevenLabs' default voices (the free plan allows only
 #: those); none is verified for Romanian.
 FREE_PLAN_VOICE = "Xb7hH8MSUJpSbSDYk0k2"
@@ -608,15 +726,7 @@ def _tts():
         # voice locked behind ElevenLabs' paid plan. One of ElevenLabs' own
         # voices works on the free plan: the line speaks until he pays, then
         # the check above picks his voice on the next call.
-        from livekit.plugins import elevenlabs
-
-        return elevenlabs.TTS(
-            api_key=settings.elevenlabs_api_key,
-            voice_id=FREE_PLAN_VOICE,
-            model="eleven_multilingual_v2",
-            language="ro",
-            voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
-        )
+        return _free_voice()
     # The same voice through LiveKit's own credit; and behind whatever comes
     # first, as a fallback: on 13 Oct the free Cartesia account ran out
     # ("Model credits limit reached") in the middle of a call, the voice
@@ -637,9 +747,26 @@ def _tts():
             speed=1.05,
         )
         # Our own account first: the gateway spends LiveKit's inference
-        # credit, which since 14 Oct is kept for the fast model.
-        return tts.FallbackAdapter([own, gateway])
+        # credit, which since 14 Oct is kept for the fast model. Once it is
+        # spent, the gateway goes first.
+        voices = [own, gateway] if _cartesia_ready() else [gateway, own]
+        if settings.elevenlabs_api_key:
+            # Last: another voice is better than silence if both run out.
+            voices.append(_free_voice())
+        return tts.FallbackAdapter(voices)
     return gateway
+
+
+def _free_voice():
+    from livekit.plugins import elevenlabs
+
+    return elevenlabs.TTS(
+        api_key=settings.elevenlabs_api_key,
+        voice_id=FREE_PLAN_VOICE,
+        model="eleven_multilingual_v2",
+        language="ro",
+        voice_settings=elevenlabs.VoiceSettings(stability=0.5, similarity_boost=0.75, speed=1.05),
+    )
 
 
 def e164(number: str | None) -> str | None:
@@ -688,6 +815,8 @@ def _vad():
 def prewarm(proc: JobProcess) -> None:
     if settings.phone_tts == "elevenlabs" and settings.elevenlabs_api_key:
         _elevenlabs_ready()
+    if settings.phone_tts == "cartesia" and settings.cartesia_api_key:
+        _cartesia_ready()
     proc.userdata["vad"] = _vad()
     # A second one, inside the transcriber: it finalizes on the end of speech.
     proc.userdata["stt_vad"] = _vad()
@@ -792,8 +921,10 @@ async def answer(ctx: JobContext) -> None:
         if ev.new_state == "speaking":
             away_count = 0
             receptionist.caller_started = time.monotonic()
+            receptionist.cancel_early_scribe()
         elif ev.new_state == "listening" and ev.old_state == "speaking":
             stopped_at = time.monotonic()
+            receptionist.caller_stopped()
         elif ev.new_state == "away":
             away_count += 1
             if away_count == 1:
@@ -814,6 +945,7 @@ async def answer(ctx: JobContext) -> None:
         if ev.old_state == "speaking" and ev.new_state != "speaking":
             receptionist.listening_since = time.monotonic()
             receptionist.segment_since = None
+            receptionist.cancel_early_scribe()
         # Once her goodbye has been spoken through, not when it was cut off.
         if ev.old_state == "speaking" and ev.new_state == "listening" and brain.hangup_after:
             hangup.set()

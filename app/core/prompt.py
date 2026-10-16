@@ -34,7 +34,7 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         # "ora nouă seara" and 12:30 as "doisprezece și jumătate" (11 Oct),
         # and offered an hour it had converted instead of copied.
         "Orele le scrii cu cifre, exact ca pe ceas, cu 24 de ore: „9:00”, „14:30”, "
-        "„de la 12:30 până la 16:30” — sistemul le rostește corect. Nu le scrie în "
+        "„între ora 12:30 și ora 16:30” — sistemul le rostește corect. Nu le scrie în "
         "litere și nu le muta pe „seara” sau „după-amiaza”. "
         # "45 de minute" and "120 lei" came out as "45. De minute. Și costă.
         # 100. 20 lei" on a real call (9 Oct): the voice reads digits in
@@ -334,6 +334,11 @@ def lean_rule(free_slots: str | None = None, booked: str | None = None) -> dict:
             "întreabă de ore libere sau vrea o programare în zilele astea, răspunde direct din "
             "listă: propune una sau două ore potrivite cu ce a cerut, cu numele colegului, și "
             "întreabă care îi convine. "
+            # 16 Oct, his call: "Luni pot să vă programez de la 9:00 până la
+            # 18:30" sounded like one appointment lasting all day.
+            "Un interval liber îl spui ca pe o fereastră din care alege: „Luni avem liber oricând între ora 9:00 "
+            "și ora 18:30. La ce oră doriți?”. Niciodată „de la 9:00 până la 18:30” pentru ore libere: pare că "
+            "programarea ține toată ziua. "
             "O zi care apare în listă are locuri libere: nu spune niciodată că e plină sau că nu aveți nimic "
             "atunci (pe 13 oct a spus „miercuri nu avem niciun interval liber” cu miercuri liberă toată ziua). "
             "Dacă cere o oră sau un coleg care nu apar liberi în listă, în zilele din listă, spune-i direct, "
