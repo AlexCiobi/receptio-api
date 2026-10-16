@@ -374,15 +374,19 @@ QUIET_RUN = 3
 #: Deepgram's final comes ~0.3s after the caller stops; an early re-hearing
 #: older than this belongs to something else.
 EARLY_SCRIBE_FOR = 2.5
+#: The longest a turn waits for a re-hearing.
+SCRIBE_WAIT = 1.8
 
 #: She offered hours or asked for one ("la douăsprezece sau la douăsprezece și jumătate", "La ce oră?").
 OFFERS_TIME = re.compile(
     r"\b(oră|ora|ore|jumătate|nouă|zece|unsprezece|douăsprezece|treisprezece|paisprezece|"
-    r"cincisprezece|șaisprezece|șaptesprezece|optsprezece)\b",
+    r"cincisprezece|șaisprezece|șaptesprezece|optsprezece)\b|\b\d{1,2}:\d{2}\b",
     re.IGNORECASE,
 )
 #: …but not "Pe numele Alexandru Ciobanu, da?": a yes is expected there.
 CONFIRMS_NAME = re.compile(r"pe numele [^?]*, da\?", re.IGNORECASE)
+#: "Care vă convine?" after hours offered in the sentence before.
+PICK_ONE = re.compile(r"\b(vă convine|preferați)\b", re.IGNORECASE)
 #: …nor after a booking done or "anything else?": a new question comes next.
 DONE_ASKING = re.compile(
     r"\b(v-am programat|v-am mutat|am mutat|am anulat)\b|\b(mai aveți|mai doriți|vă mai pot)\b[^.!?]*\?\s*$",
@@ -401,7 +405,11 @@ def wants_exact_answer(asked: str | None) -> bool:
         return False
     if ASKS_NAME.search(asked) and not CONFIRMS_NAME.search(asked):
         return True
-    return bool(OFFERS_TIME.search(asked))
+    # Only the question itself: on 16 Oct "nouă", "zece" and "ore" in the
+    # hours or the prices before "Doriți o programare?" had every answer
+    # re-heard, ~1s each.
+    question = re.split(r"(?<=[.!])\s+", asked.strip())[-1]
+    return bool(OFFERS_TIME.search(question) or PICK_ONE.search(question))
 
 
 def quiet_phrases(quiet: list[bool]) -> list[bool]:
@@ -453,7 +461,9 @@ async def _scribe(frames: list[rtc.AudioFrame]) -> str | None:
     form.add_field("language_code", "ron")
     form.add_field("tag_audio_events", "false")
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3.0)) as http:
+        # Usually 0.6-1.2s. On 16 Oct one took 3s and the turn waited for all
+        # of it; past this, Deepgram's words are kept.
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SCRIBE_WAIT)) as http:
             async with http.post(
                 "https://api.elevenlabs.io/v1/speech-to-text",
                 headers={"xi-api-key": settings.elevenlabs_api_key},

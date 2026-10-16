@@ -7,6 +7,8 @@ def test_name_and_hours_are_re_heard():
     assert wants_exact_answer("Pe ce nume fac programarea?")
     assert wants_exact_answer("Luni avem liber oricând între ora nouă și ora optsprezece și jumătate. La ce oră doriți?")
     assert wants_exact_answer("La douăsprezece sau la douăsprezece și jumătate?")
+    assert wants_exact_answer("Vă pot programa la nouă și jumătate sau la zece. Care vă convine?")
+    assert wants_exact_answer("Mâine avem liber între ora nouă și ora treisprezece și jumătate. Doriți o programare înainte de treisprezece și jumătate?")
 
 
 def test_not_after_a_booking_or_anything_else():
@@ -18,6 +20,12 @@ def test_not_after_a_booking_or_anything_else():
     assert not wants_exact_answer("Consultația costă două sute de lei. Vă mai pot ajuta cu ceva?")
     assert not wants_exact_answer("Pe numele Alexandru Ciobanu, da?")
     assert not wants_exact_answer("Bună ziua, Clinica DentPlus.")
+    # 16 Oct sims: hours and prices before a plain question re-heard every answer.
+    assert not wants_exact_answer(
+        "Programul nostru este de luni până vineri între nouă și nouăsprezece, iar sâmbăta între nouă și "
+        "paisprezece. Doriți o programare?"
+    )
+    assert not wants_exact_answer("Detartrajul costă trei sute cincizeci de lei și durează patruzeci și cinci de minute. Doriți să vă programez?")
 
 
 def test_only_a_quiet_phrase_is_taken_out():
@@ -27,3 +35,8 @@ def test_only_a_quiet_phrase_is_taken_out():
     assert quiet_phrases([True, True, True, False, False, False]) == [True, True, True, False, False, False]
     assert quiet_phrases([False, True, True, True, True]) == [False, True, True, True, True]
     assert quiet_phrases([]) == []
+
+
+def test_hours_in_digits_count_too():
+    assert wants_exact_answer("Doriți o programare înainte de 13:30?")
+    assert not wants_exact_answer("Suntem deschiși între 9:00 și 19:00. Doriți o programare?")
