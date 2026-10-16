@@ -1,6 +1,6 @@
 """When the phone line re-hears an answer, and which quiet words it takes out."""
 
-from app.channels.phone.agent import quiet_phrases, wants_exact_answer
+from app.channels.phone.agent import plausible_rehearing, quiet_phrases, wants_exact_answer
 
 
 def test_name_and_hours_are_re_heard():
@@ -40,3 +40,11 @@ def test_only_a_quiet_phrase_is_taken_out():
 def test_hours_in_digits_count_too():
     assert wants_exact_answer("Doriți o programare înainte de 13:30?")
     assert not wants_exact_answer("Suntem deschiși între 9:00 și 19:00. Doriți o programare?")
+
+
+def test_scribe_fixes_are_kept_and_inventions_dropped():
+    assert plausible_rehearing("Laura, deci dacă aveți liber?", "Ăăă, la ora zece dacă aveți liber")
+    assert plausible_rehearing("Alexandru ciobană.", "Alexandru Ciobanu")
+    assert plausible_rehearing("Cât caută că durează", "Cât costă și cât durează consultația?")
+    assert plausible_rehearing("Da?", "Da, la")
+    assert not plausible_rehearing("Mulțumesc!", "Bună ziua! Cum te simți astăzi? Mulțumesc, mă simt bine.")

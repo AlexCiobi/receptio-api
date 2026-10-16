@@ -290,7 +290,7 @@ class ReceptioAgent(Agent):
         heard = await _scribe(frames)
         alt = ev.alternatives[0]
         logger.info("name re-heard in %.2fs: deepgram=%r scribe=%r", time.monotonic() - t0, alt.text, heard)
-        if not heard:
+        if not heard or not plausible_rehearing(alt.text, heard):
             return ev
         return replace(ev, alternatives=[replace(alt, text=heard), *ev.alternatives[1:]])
 
@@ -377,6 +377,17 @@ def wants_exact_answer(asked: str | None) -> bool:
     # re-heard, ~1s each.
     question = re.split(r"(?<=[.!])\s+", asked.strip())[-1]
     return bool(OFFERS_TIME.search(question) or PICK_ONE.search(question))
+
+
+def plausible_rehearing(deepgram: str, scribe: str) -> bool:
+    """Whether Scribe's text can stand in for Deepgram's.
+
+    16 Oct sim: on a "Mulțumesc!" Scribe wrote "Bună ziua! Cum te simți
+    astăzi? Mulțumesc, mă simt bine." Its fixes are a word or two more
+    ("Alexandru ciobană." -> "Alexandru Ciobanu", "Laura, deci dacă aveți
+    liber?" -> "Ăăă, la ora zece dacă aveți liber"), never a new sentence.
+    """
+    return len(scribe.split()) <= 2 * len(deepgram.split()) + 3
 
 
 def quiet_phrases(quiet: list[bool]) -> list[bool]:
