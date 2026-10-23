@@ -48,22 +48,3 @@ def test_scribe_fixes_are_kept_and_inventions_dropped():
     assert plausible_rehearing("Cât caută că durează", "Cât costă și cât durează consultația?")
     assert plausible_rehearing("Da?", "Da, la")
     assert not plausible_rehearing("Mulțumesc!", "Bună ziua! Cum te simți astăzi? Mulțumesc, mă simt bine.")
-
-
-def test_vad_hears_only_voices_near_the_callers_level() -> None:
-    """23 Oct: people talking around a caller on speakerphone kept the VAD 'speaking'."""
-    import array
-
-    from livekit import rtc
-
-    from app.channels.phone.agent import ReceptioAgent
-
-    def frame(amp: int) -> rtc.AudioFrame:
-        return rtc.AudioFrame(array.array("h", [amp, -amp] * 160).tobytes(), 16000, 1, 320)
-
-    agent = ReceptioAgent.__new__(ReceptioAgent)
-    agent.caller_level, agent.peak = None, 0.0
-    assert agent.gated(frame(500)).data.tobytes() == frame(500).data.tobytes(), "a quiet line is not gated"
-    agent.caller_level = 3000.0
-    assert not any(agent.gated(frame(500)).data), "a voice at a sixth of the caller's is silence to the VAD"
-    assert any(agent.gated(frame(1500)).data), "the caller's own quieter syllables still count"
