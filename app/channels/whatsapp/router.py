@@ -101,6 +101,12 @@ async def receive(
     return {"status": "ok"}
 
 
+def e164(number: str) -> str:
+    """"+40700000002" from whatever Meta hands over."""
+    digits = "".join(ch for ch in number if ch.isdigit())
+    return f"+{digits}" if digits else number
+
+
 async def _handle(
     orchestrator: Orchestrator,
     repos,
@@ -128,7 +134,10 @@ async def _handle(
             channel=Channel.WHATSAPP,
             conversation_key=from_number,
             contact_name=profile_name,
-            contact_phone=from_number,
+            # Meta sends "40700000002"; the phone line and every contact on
+            # file say "+40700000002". Without the plus, a booking made by
+            # phone was a stranger's on WhatsApp and could not be cancelled.
+            contact_phone=e164(from_number),
         )
 
         client = WhatsAppClient(phone_number_id, business["whatsapp_token"])

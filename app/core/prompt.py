@@ -295,3 +295,32 @@ Răspunde întotdeauna în {"română" if kb.locale == "ro" else kb.locale}, ind
         {"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": volatile},
     ]
+
+
+def caller_context(name: str | None, upcoming: list, timezone: str) -> dict | None:
+    """Who is writing and what they already hold, from the diary.
+
+    23 Oct: he booked by phone and the WhatsApp bot knew neither his name nor
+    the booking, as if the two were different clinics.
+    """
+    zone = ZoneInfo(timezone)
+    lines = []
+    for row in upcoming:
+        when = row["starts_at"].astimezone(zone)
+        lines.append(
+            f"- {_ro_date(when)}, ora {when:%H:%M}"
+            + (f", {row['service_name']}" if row["service_name"] else "")
+            + (f", cu {row['staff_name']}" if row["staff_name"] else "")
+        )
+    text = ""
+    if name:
+        text += f"Numărul acestui client e în agendă pe numele „{name}”: nu-i mai cere numele, confirmă-l. "
+    if lines:
+        text += (
+            "Programările lui de acum înainte (făcute la telefon, pe WhatsApp sau pe site):\n"
+            + "\n".join(lines)
+            + "\nNu face altă programare la o oră pe care o are deja."
+        )
+    elif name:
+        text += "Nu are nicio programare de acum înainte."
+    return {"type": "text", "text": text} if text else None

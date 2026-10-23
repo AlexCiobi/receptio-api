@@ -15,7 +15,7 @@ from anthropic import AsyncAnthropic
 
 from app.config import settings
 from app.core.deps import Dependencies
-from app.core.prompt import build_system_prompt
+from app.core.prompt import build_system_prompt, caller_context
 from app.core.tools import ToolDispatcher, build_tools
 from app.models.conversation import Channel, ChannelContext, Reply
 
@@ -79,6 +79,9 @@ class Orchestrator:
                 await store.append(ctx, role=role, content=content, text=text)
 
         system = build_system_prompt(kb, ctx.channel)
+        known = await self._caller(ctx, kb)
+        if known:
+            system = [*system, known]
         tools = build_tools(kb)
 
         dispatcher = ToolDispatcher(
@@ -211,6 +214,20 @@ class Orchestrator:
             await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
+
+    async def _caller(self, ctx: ChannelContext, kb) -> dict | None:
+        """The diary's name and bookings for this WhatsApp number, as a system block."""
+        if ctx.channel is not Channel.WHATSAPP or not ctx.contact_phone:
+            return None
+        try:
+            name, upcoming = await asyncio.gather(
+                self._deps.contacts.name_for(ctx.business_id, ctx.contact_phone),
+                self._deps.contacts.upcoming(ctx.business_id, ctx.contact_phone),
+            )
+        except Exception:
+            logger.warning("could not read the caller's appointments", exc_info=True)
+            return None
+        return caller_context(name, upcoming, kb.timezone)
 
     def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
         return dict(

@@ -103,7 +103,10 @@ def test_inbound_text_is_answered(monkeypatch) -> None:
     assert len(orch.calls) == 1, "the message never reached the orchestrator"
     ctx, text = orch.calls[0]
     assert text == "Cât costă un detartraj?"
-    assert ctx.business_id == "b1" and ctx.channel == "whatsapp" and ctx.contact_phone == "40700000001"
+    assert ctx.business_id == "b1" and ctx.channel == "whatsapp"
+    # Stored the way the phone line stores the same person, so a booking made
+    # by phone is theirs here too.
+    assert ctx.contact_phone == "+40700000001"
     assert _Client.sent[-1] == ("pn1", "tok", "40700000001", "Detartrajul costă 350 de lei.")
 
     # The same id again is a Meta retry: acknowledged, not answered twice.
