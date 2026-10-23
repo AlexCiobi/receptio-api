@@ -21,6 +21,7 @@ from app.models.kb import KnowledgeBase
 class _Booking:
     def __init__(self) -> None:
         self.cancelled_for: list[str] = []
+        self.cancelled_ids: list[str | None] = []
         self.booked = 0
 
     async def book(self, business_id, contact_id, service_id, starts_at, staff_id, channel):
@@ -29,6 +30,7 @@ class _Booking:
 
     async def cancel(self, business_id, contact_id, appointment_id=None):
         self.cancelled_for.append(contact_id)
+        self.cancelled_ids.append(appointment_id)
         return BookingResult(ok=True)
 
 
@@ -68,3 +70,15 @@ async def test_cancel_without_a_prior_book_resolves_the_conversation_owner() -> 
     assert result["status"] == "ok"
     assert ensured == [(None, None)], "the contact is looked up from the channel identity"
     assert booking.cancelled_for == ["contact-42"]
+
+
+@pytest.mark.anyio
+async def test_cancel_with_a_described_booking_takes_the_next_one() -> None:
+    """23 Oct, WhatsApp: the model passed the booking's description as its id."""
+    booking, ensured = _Booking(), []
+    d = _dispatcher(booking, ensured)
+
+    result = json.loads(await d.dispatch(CANCEL, {"appointment_id": "luni, 26 octombrie 2026, 11:00, Consultație"}))
+
+    assert result["status"] == "ok"
+    assert booking.cancelled_ids == [None]

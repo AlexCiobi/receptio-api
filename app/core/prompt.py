@@ -311,6 +311,7 @@ def caller_context(name: str | None, upcoming: list, timezone: str) -> dict | No
             f"- {_ro_date(when)}, ora {when:%H:%M}"
             + (f", {row['service_name']}" if row["service_name"] else "")
             + (f", cu {row['staff_name']}" if row["staff_name"] else "")
+            + (f" [appointment_id {row['id']}]" if row.get("id") else "")
         )
     text = ""
     if name:
@@ -319,7 +320,8 @@ def caller_context(name: str | None, upcoming: list, timezone: str) -> dict | No
         text += (
             "Programările lui de acum înainte (făcute la telefon, pe WhatsApp sau pe site):\n"
             + "\n".join(lines)
-            + "\nNu face altă programare la o oră pe care o are deja."
+            + "\nNu face altă programare la o oră pe care o are deja. "
+            "appointment_id e doar pentru cancel_appointment, nu-l scrie clientului."
         )
     elif name:
         text += "Nu are nicio programare de acum înainte."

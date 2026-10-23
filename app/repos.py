@@ -331,7 +331,7 @@ class ContactRepo:
             return []
         return await db.fetch(
             """
-            select a.starts_at, t.name as staff_name, s.name as service_name
+            select a.id, a.starts_at, t.name as staff_name, s.name as service_name
             from appointments a
             join contacts ct on ct.id = a.contact_id
             left join kb_staff t on t.id = a.staff_id

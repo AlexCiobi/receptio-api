@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
@@ -322,10 +323,18 @@ class ToolDispatcher:
             # number on the phone and WhatsApp, the session on the website.
             contact_id = self._ctx.contact_id or await self._ensure_contact(None, None)
             self._ctx.contact_id = contact_id
+            appointment_id = args.get("appointment_id")
+            try:
+                appointment_id = str(uuid.UUID(appointment_id)) if appointment_id else None
+            except ValueError:
+                # 23 Oct: the model passed "luni, 26 octombrie 2026, 11:00,
+                # Consultație" and the database refused it mid-cancel. Without
+                # an id the next booking of this person is the one cancelled.
+                appointment_id = None
             result = await self._booking.cancel(
                 self._ctx.business_id,
                 contact_id,
-                args.get("appointment_id"),
+                appointment_id,
             )
             if not result.ok:
                 return {"status": "not_found", "message": result.reason}
