@@ -60,6 +60,7 @@ from livekit.agents import (
 )
 from livekit.agents.inference import stt as inference_stt
 from livekit.agents.types import FlushSentinel
+from livekit.agents import vad as vad_base
 from livekit.agents.vad import VADEventType
 from livekit.plugins import noise_cancellation, silero
 
@@ -159,6 +160,8 @@ class ReceptioAgent(Agent):
         #: (from, to, RMS) in seconds of audio given to the transcriber.
         self.word_levels: deque[tuple[float, float, float]] = deque()
         self.audio_pos = 0.0
+        #: The loudest voice heard lately, while `caller_level` is still unknown.
+        self.peak = 0.0
 
     def stt_node(self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings):
         """Deepgram's events, with an answer to "what name?" heard again by ElevenLabs Scribe.
@@ -178,6 +181,7 @@ class ReceptioAgent(Agent):
                 self.heard_audio.append((now, frame))
                 level = _level(frame)
                 self.levels.append((now, level))
+                self.peak = max(level, self.peak * 0.5 ** (frame.samples_per_channel / frame.sample_rate / PEAK_HALF_LIFE))
                 # The same loudness on the transcriber's own clock (seconds of
                 # audio it was given), where its word timings live.
                 duration = frame.samples_per_channel / frame.sample_rate
@@ -214,6 +218,19 @@ class ReceptioAgent(Agent):
                 yield ev
 
         return events()
+
+    def gated(self, frame: rtc.AudioFrame) -> rtc.AudioFrame:
+        """The frame as the VAD should get it: silence if it is a voice much quieter than the caller.
+
+        The caller is the voice nearest the phone, the loudest one. Once a
+        turn has taught us their level, that is the measure; before it, the
+        loudest voice of the last seconds (its frames peak ~1.7x above the
+        level `_loud_enough` learns).
+        """
+        ref = self.caller_level or 0.6 * self.peak
+        if GATE * ref < GATE_FLOOR or _level(frame) >= GATE * ref:
+            return frame
+        return rtc.AudioFrame(bytes(frame.data.nbytes), frame.sample_rate, frame.num_channels, frame.samples_per_channel)
 
     def _callers_words(self, ev: stt.SpeechEvent, said: str) -> str:
         """The final text without the words said much quieter than the caller.
@@ -341,6 +358,16 @@ ASKS_NAME = re.compile(r"\bnume(le)?\b[^.!?]*\?", re.IGNORECASE)
 QUIET_VOICE = 0.45
 #: Inside a transcript, only this many quiet words in a row are someone else.
 QUIET_RUN = 3
+#: To the VAD (not the transcriber), a frame under this share of the caller's
+#: level is silence. 23 Oct, his demo on speakerphone with people talking
+#: around: the VAD heard their voices without a break, his turn never ended
+#: and she said nothing for 18 s.
+GATE = 0.35
+#: Under this the whole line is quiet: nothing to tell apart, nothing gated.
+GATE_FLOOR = 250.0
+#: How fast the loudest voice heard is forgotten, before a turn has taught
+#: us the caller's own level (half-life, seconds).
+PEAK_HALF_LIFE = 8.0
 #: The longest a turn waits for a re-hearing.
 SCRIBE_WAIT = 1.8
 
@@ -796,6 +823,20 @@ VAD_SILENCE = 0.45
 VAD_ACTIVATION = 0.5
 
 
+class GatedVAD(vad_base.VAD):
+    """Silero, hearing only the voices about as loud as the caller (`ReceptioAgent.gated`)."""
+
+    def __init__(self, inner: vad_base.VAD, agent: "ReceptioAgent") -> None:
+        super().__init__(capabilities=inner.capabilities)
+        self._inner, self._agent = inner, agent
+
+    def stream(self) -> vad_base.VADStream:
+        stream = self._inner.stream()
+        push = stream.push_frame
+        stream.push_frame = lambda frame: push(self._agent.gated(frame))
+        return stream
+
+
 def _vad():
     return silero.VAD.load(min_silence_duration=VAD_SILENCE, activation_threshold=VAD_ACTIVATION, min_speech_duration=0.1)
 
@@ -858,10 +899,11 @@ async def answer(ctx: JobContext) -> None:
     call_id = f"lk:{ctx.room.name}"
     brain = Brain(orchestrator, business_id, call_id, caller, line.replacements)
 
+    receptionist = ReceptioAgent(brain)
     session = AgentSession(
-        stt=_stt(line, ctx.proc.userdata["stt_vad"]),
+        stt=_stt(line, GatedVAD(ctx.proc.userdata["stt_vad"], receptionist)),
         tts=_tts(),
-        vad=ctx.proc.userdata["vad"],
+        vad=GatedVAD(ctx.proc.userdata["vad"], receptionist),
         llm=_Orchestrated(),
         turn_handling={
             # Soniox decides that the sentence is over (semantic endpointing),
@@ -898,7 +940,6 @@ async def answer(ctx: JobContext) -> None:
         user_away_timeout=AWAY_AFTER,
     )
 
-    receptionist = ReceptioAgent(brain)
     hangup = asyncio.Event()
     away_count = 0
     stopped_at: float | None = None
