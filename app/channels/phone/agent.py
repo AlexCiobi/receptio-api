@@ -991,8 +991,9 @@ async def answer(ctx: JobContext) -> None:
                 sample_rate=16000,
                 frame_size_ms=20,
                 # The caller's line noise, taken out before the VAD and the
-                # transcriber hear it (LiveKit's telephony model).
-                noise_cancellation=noise_cancellation.BVCTelephony(),
+                # transcriber hear it. Not BVC by default: it took a caller on
+                # speakerphone for a background voice (see `phone_noise`).
+                noise_cancellation=noise_cancellation.BVCTelephony() if settings.phone_noise == "bvc" else noise_cancellation.NC(),
             ),
             close_on_disconnect=True,
         ),

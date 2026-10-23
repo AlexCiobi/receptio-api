@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     #: and voice credit on every call. A real client's line needs it back
     #: (AI Act transparency, recording consent).
     phone_announcement: bool = True
+    #: Noise filter on the caller's audio: "nc" takes out noise and keeps every
+    #: voice; "bvc" (Krisp background-voice cancellation) keeps only the voice
+    #: near the microphone. 23 Oct: his demo call on speakerphone, people
+    #: around: BVC took his own voice out as background and she heard nothing
+    #: for 18 s. Quieter voices around the caller are taken out by level in
+    #: agent.py instead.
+    phone_noise: str = "nc"
     #: The model for lean turns on our own voice line (LiveKit Inference id);
     #: empty = Claude for everything. gpt-4.1 since 13 Oct: gpt-5.4-mini, a
     #: little faster, read its own four offers as all that was free ("mai
