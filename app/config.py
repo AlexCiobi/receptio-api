@@ -13,6 +13,19 @@ class Settings(BaseSettings):
     #: Claude Opus 5 on the text channels.
     model: str = "claude-opus-5"
 
+    #: Our own model, on the RTX 3090 at his place: Ollama speaks the Messages
+    #: API, so the same client talks to it at another address. Empty = Claude
+    #: only. On 27 Oct qwen3.8:27b passed the DentPlus scenarios Claude does
+    #: (bookings, cancels, nothing invented) at ~3s a reply. When it does not
+    #: answer, the turn goes to Claude.
+    local_llm_url: str = ""
+    #: Checked by the gateway in front of Ollama (sent as x-api-key).
+    local_llm_key: str = ""
+    local_llm_model: str = "qwen3.8:27b"
+    #: The phone stays on Claude: the local model's first word came at 1.7s,
+    #: Haiku's at 0.8s, and the caller hears every tenth of it.
+    local_llm_channels: str = "whatsapp,web"
+
     supabase_url: str = ""
     supabase_service_role_key: str = ""
     database_url: str = ""
@@ -57,6 +70,11 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8000"
 
     log_level: str = "INFO"
+
+    def local_for(self, channel: str) -> bool:
+        """Whether this channel's turns go to our own model first."""
+        channels = {c.strip() for c in self.local_llm_channels.split(",")}
+        return bool(self.local_llm_url) and channel in channels
 
     def model_for(self, channel: str) -> str:
         return self.voice_model if channel == "voice" else self.model

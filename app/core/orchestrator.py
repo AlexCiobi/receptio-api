@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, AsyncIterator
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, Timeout
 
 from app.config import settings
 from app.core.deps import Dependencies
@@ -29,6 +30,10 @@ MAX_TOOL_ROUNDS = 6
 #: Output ceiling per channel. Voice replies are spoken, so they must be short.
 _MAX_TOKENS = {"voice": 300, "whatsapp": 700, "web": 900}
 
+#: After our own model fails once, this long on Claude before trying it again:
+#: a PC that is off would otherwise cost every message a timeout first.
+LOCAL_COOLDOWN_S = 60.0
+
 
 class Orchestrator:
     """Stateless per-request coordinator over the KB, the model and the tools."""
@@ -38,6 +43,19 @@ class Orchestrator:
         #: Read-only access for adapters that need the same tools (voice).
         self.deps = deps
         self._client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+        #: Our own model behind a tunnel, when configured. No retries: Claude
+        #: is the retry.
+        self._local = (
+            AsyncAnthropic(
+                base_url=settings.local_llm_url,
+                api_key=settings.local_llm_key or "local",
+                max_retries=0,
+                timeout=Timeout(45.0, connect=5.0),
+            )
+            if settings.local_llm_url
+            else None
+        )
+        self._local_down_until = 0.0
 
     async def respond(self, ctx: ChannelContext, user_text: str) -> Reply:
         """Produce the reply for one inbound message on any channel."""
@@ -95,13 +113,37 @@ class Orchestrator:
         messages: list[dict[str, Any]] = list(history)
         tools_used: list[str] = []
 
+        #: Whether our own model already answered a round of this turn.
+        local_rounds = False
+
         try:
             for _ in range(MAX_TOOL_ROUNDS):
+                local = self._use_local(ctx)
+                final: list[Any] = []
                 try:
-                    async with self._client.messages.stream(**self._params(ctx, system, tools, messages)) as stream:
-                        async for delta in stream.text_stream:
+                    if local:
+                        try:
+                            params = self._params(ctx, system, tools, messages, local=True)
+                            async for delta in _stream(self._local, params, final):
+                                yield {"type": "text", "delta": delta}
+                        except Exception:
+                            logger.warning(
+                                "local model failed, Claude answers (business=%s conversation=%s)",
+                                ctx.business_id,
+                                ctx.conversation_key,
+                                exc_info=True,
+                            )
+                            self._local_down_until = time.monotonic() + LOCAL_COOLDOWN_S
+                            local = False
+                    if not local:
+                        # With thinking on, Claude wants its own thinking at the
+                        # head of an assistant turn that used tools; a turn our
+                        # model began has none, and the API refuses it.
+                        params = self._params(ctx, system, tools, messages, thinking=not local_rounds)
+                        async for delta in _stream(self._client, params, final):
                             yield {"type": "text", "delta": delta}
-                        response = await stream.get_final_message()
+                    response = final[-1]
+                    local_rounds = local_rounds or local
                 except Exception:
                     # The model call failed — a 400 for a malformed history, a
                     # 529, a timeout. The customer gets an honest apology on the
@@ -229,12 +271,29 @@ class Orchestrator:
             return None
         return caller_context(name, upcoming, kb.timezone)
 
-    def _params(self, ctx: ChannelContext, system, tools, messages) -> dict[str, Any]:
+    def _use_local(self, ctx: ChannelContext) -> bool:
+        return (
+            self._local is not None
+            and settings.local_for(ctx.channel)
+            and time.monotonic() >= self._local_down_until
+        )
+
+    def _params(
+        self, ctx: ChannelContext, system, tools, messages, *, local: bool = False, thinking: bool = True
+    ) -> dict[str, Any]:
+        if local:
+            # Thinking off: on the DentPlus scenarios it tripled the time to
+            # the answer (3s to 9s) and changed none of them (27 Oct).
+            model: dict[str, Any] = dict(model=settings.local_llm_model, thinking={"type": "disabled"})
+        else:
+            model = dict(
+                model=settings.model_for(ctx.channel),
+                thinking={"type": "adaptive"} if thinking else {"type": "disabled"},
+                output_config={"effort": settings.effort_for(ctx.channel)},
+            )
         return dict(
-            model=settings.model_for(ctx.channel),
+            **model,
             max_tokens=_MAX_TOKENS.get(ctx.channel, 700),
-            thinking={"type": "adaptive"},
-            output_config={"effort": settings.effort_for(ctx.channel)},
             system=system,
             tools=tools,
             # One tool call per round. Booking is sequential by nature —
@@ -251,14 +310,23 @@ class Orchestrator:
         if usage is None:
             return
         logger.info(
-            "usage business=%s channel=%s in=%s out=%s cache_read=%s cache_write=%s",
+            "usage business=%s channel=%s model=%s in=%s out=%s cache_read=%s cache_write=%s",
             ctx.business_id,
             ctx.channel,
+            getattr(response, "model", None),
             getattr(usage, "input_tokens", None),
             getattr(usage, "output_tokens", None),
             getattr(usage, "cache_read_input_tokens", None),
             getattr(usage, "cache_creation_input_tokens", None),
         )
+
+
+async def _stream(client: AsyncAnthropic, params: dict[str, Any], final: list[Any]) -> AsyncIterator[str]:
+    """One model call: its text as it comes, then the whole message into `final`."""
+    async with client.messages.stream(**params) as stream:
+        async for delta in stream.text_stream:
+            yield delta
+        final.append(await stream.get_final_message())
 
 
 def _only_heard(history: list[dict[str, Any]], heard: list[str]) -> list[dict[str, Any]]:

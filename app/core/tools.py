@@ -117,14 +117,21 @@ def build_tools(kb: KnowledgeBase) -> list[dict[str, Any]]:
             "name": CANCEL,
             "description": (
                 "Anulează o programare existentă a acestui client. Poate anula "
-                "numai programările clientului cu care vorbești acum."
+                "numai programările clientului cu care vorbești acum, pe care îl "
+                "recunoaște singură după conversație, deci nu-i cere nume sau "
+                "număr de programare. Fără `appointment_id` anulează "
+                "următoarea lui programare. Întoarce doar dacă a reușit, nu și ce a "
+                "anulat: spune clientului ziua și ora numai dacă le știi din lista lui."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "appointment_id": {
                         "type": "string",
-                        "description": "Id-ul programării, dacă este cunoscut.",
+                        "description": (
+                            "Id-ul programării, doar dacă îl ai din lista programărilor "
+                            "clientului. Altfel omite-l."
+                        ),
                     },
                 },
                 "required": [],
