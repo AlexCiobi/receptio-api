@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     #: Checked by the gateway in front of Ollama (sent as x-api-key).
     local_llm_key: str = ""
     local_llm_model: str = "qwen3.8:27b"
+    #: Ollama's default for qwen3.8 is 1. Replaying his 27 Oct call at 1, it
+    #: asked "Cât timp mai aveți nevoie până vine colegul?" and read a tool
+    #: call aloud.
+    local_llm_temperature: float = 0.3
     #: The phone too, his call on 27 Oct with no Claude credit left: the local
     #: model's first word came at 1.7s against Haiku's 0.8s, which the caller
     #: hears. Set to "whatsapp,web" to give the phone back to Claude.

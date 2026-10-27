@@ -49,6 +49,15 @@ _CHANNEL_STYLE: dict[Channel, str] = {
         "Nu începe replica cu „un moment”, „imediat”, „vă spun imediat” sau altă "
         "formulă de așteptare — recepționera a spus-o deja; intră direct în răspuns. "
         "Nu răspunde la salutul clientului cu alt salut. "
+        # qwen3.8 on his call of 27 Oct: "Auzit, e o urgență", "Mă puteți
+        # spune ce oră", "Programat pentru Alexandru Geo, mâine la 12:00,
+        # obturație". Telegraph style read aloud sounds broken.
+        "Vorbește într-o română corectă și firească, în propoziții întregi, cu verb, "
+        "ca o recepționeră adevărată, nu în stil telegrafic. Greșeli de evitat: "
+        "„Auzit” → „Am înțeles”; „Mă puteți spune” → „Îmi puteți spune”; "
+        "„pentru ce oră” → „la ce oră”; „Programat pentru Ion Pop, mâine la 12:00, "
+        "obturație” → „V-am programat mâine, miercuri, la 12:00, pentru obturație, "
+        "la doctor Ionescu.” "
         # A garbled transcription of a name got "spuneți-l literă cu literă",
         # which nobody does on the phone.
         "Dacă numele clientului sună neclar, cere-l din nou o singură dată, simplu "

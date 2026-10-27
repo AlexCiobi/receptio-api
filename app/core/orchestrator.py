@@ -292,7 +292,13 @@ class Orchestrator:
         if local:
             # Thinking off: on the DentPlus scenarios it tripled the time to
             # the answer (3s to 9s) and changed none of them (27 Oct).
-            model: dict[str, Any] = dict(model=settings.local_llm_model, thinking={"type": "disabled"})
+            model: dict[str, Any] = dict(
+                model=settings.local_llm_model,
+                thinking={"type": "disabled"},
+                # The SDK no longer takes it as an argument (Claude has no
+                # temperature since 5); Ollama still reads it from the body.
+                extra_body={"temperature": settings.local_llm_temperature},
+            )
         else:
             model = dict(
                 model=settings.model_for(ctx.channel),

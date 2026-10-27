@@ -123,6 +123,7 @@ async def test_whatsapp_goes_to_our_model_without_thinking(monkeypatch) -> None:
     (params,) = calls["local"]
     assert params["model"] == settings.local_llm_model
     assert params["thinking"] == {"type": "disabled"}
+    assert params["extra_body"] == {"temperature": settings.local_llm_temperature}
     assert "output_config" not in params
 
 
