@@ -125,6 +125,43 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "service": "recepta-api", "commit": os.environ.get("RENDER_GIT_COMMIT", "")[:7]}
 
 
+@app.get("/health/llm")
+async def health_llm() -> dict[str, object]:
+    """Whether our own model is configured and answers, as this deploy sees it.
+
+    27 Oct: the variables were saved on Render and every message still got
+    the apology; from outside, nothing said which half was missing.
+    """
+    from urllib.parse import urlparse
+
+    from anthropic import AsyncAnthropic
+
+    if not settings.local_llm_url:
+        return {"configured": False}
+    out: dict[str, object] = {
+        "configured": True,
+        "host": urlparse(settings.local_llm_url).netloc,
+        "key_set": bool(settings.local_llm_key),
+        "model": settings.local_llm_model,
+        "channels": settings.local_llm_channels,
+    }
+    client = AsyncAnthropic(
+        base_url=settings.local_llm_url, api_key=settings.local_llm_key or "local", max_retries=0, timeout=20.0
+    )
+    try:
+        await client.messages.create(
+            model=settings.local_llm_model,
+            max_tokens=1,
+            thinking={"type": "disabled"},
+            messages=[{"role": "user", "content": "ok"}],
+        )
+        out["answers"] = True
+    except Exception as exc:  # noqa: BLE001 — the point is to show it
+        out["answers"] = False
+        out["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return out
+
+
 @app.get("/health/db")
 async def health_db() -> dict[str, object]:
     """Proves the pool is live and the schema is the one we expect."""
