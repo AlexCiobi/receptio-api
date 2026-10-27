@@ -132,6 +132,7 @@ async def health_llm() -> dict[str, object]:
     27 Oct: the variables were saved on Render and every message still got
     the apology; from outside, nothing said which half was missing.
     """
+    import hashlib
     from urllib.parse import urlparse
 
     from anthropic import AsyncAnthropic
@@ -142,6 +143,9 @@ async def health_llm() -> dict[str, object]:
         "configured": True,
         "host": urlparse(settings.local_llm_url).netloc,
         "key_set": bool(settings.local_llm_key),
+        # Enough to tell two keys apart, nothing to rebuild one from.
+        "key_len": len(settings.local_llm_key),
+        "key_sha256_8": hashlib.sha256(settings.local_llm_key.encode()).hexdigest()[:8],
         "model": settings.local_llm_model,
         "channels": settings.local_llm_channels,
     }

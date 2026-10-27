@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -71,6 +72,13 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8000"
 
     log_level: str = "INFO"
+
+    @field_validator("local_llm_url", "local_llm_key", mode="after")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        # Pasted into a dashboard, a key picks up a space or a newline, and
+        # the gateway compares it to the byte.
+        return value.strip()
 
     def local_for(self, channel: str) -> bool:
         """Whether this channel's turns go to our own model first."""
