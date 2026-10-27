@@ -144,8 +144,9 @@ async def test_pc_off_claude_answers_and_the_next_message_skips_the_pc(monkeypat
 
 
 @pytest.mark.anyio
-async def test_the_phone_stays_on_claude(monkeypatch) -> None:
+async def test_the_phone_can_be_given_back_to_claude(monkeypatch) -> None:
     o, ctx, calls = _setup(monkeypatch, [], [_text("Da.")], channel=Channel.VOICE)
+    monkeypatch.setattr(settings, "local_llm_channels", "whatsapp,web")
 
     await o.respond(ctx, "Aveți parcare?")
 

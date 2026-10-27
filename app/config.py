@@ -22,9 +22,10 @@ class Settings(BaseSettings):
     #: Checked by the gateway in front of Ollama (sent as x-api-key).
     local_llm_key: str = ""
     local_llm_model: str = "qwen3.8:27b"
-    #: The phone stays on Claude: the local model's first word came at 1.7s,
-    #: Haiku's at 0.8s, and the caller hears every tenth of it.
-    local_llm_channels: str = "whatsapp,web"
+    #: The phone too, his call on 27 Oct with no Claude credit left: the local
+    #: model's first word came at 1.7s against Haiku's 0.8s, which the caller
+    #: hears. Set to "whatsapp,web" to give the phone back to Claude.
+    local_llm_channels: str = "whatsapp,web,voice"
 
     supabase_url: str = ""
     supabase_service_role_key: str = ""

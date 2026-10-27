@@ -251,9 +251,17 @@ class Orchestrator:
         try:
             kb = await self._deps.kb.get(business_id)
             ctx = ChannelContext(business_id=business_id, channel=channel, conversation_key="warm")
-            params = self._params(ctx, build_system_prompt(kb, channel), build_tools(kb), [{"role": "user", "content": "."}])
-            params["max_tokens"] = 0
-            await self._client.messages.create(**params)
+            local = self._use_local(ctx)
+            params = self._params(
+                ctx, build_system_prompt(kb, channel), build_tools(kb), [{"role": "user", "content": "."}], local=local
+            )
+            if local:
+                # Ollama refuses max_tokens=0; one token prefills the same prompt.
+                params["max_tokens"] = 1
+                await self._local.messages.create(**params)
+            else:
+                params["max_tokens"] = 0
+                await self._client.messages.create(**params)
         except Exception:
             logger.warning("warm-up failed for %s", business_id, exc_info=True)
 
