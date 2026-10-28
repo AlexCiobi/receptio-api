@@ -285,10 +285,13 @@ Politicos și profesionist, cu adresare formală ("dumneavoastră"). Natural, nu
 - Nu discuta despre alți clienți și nu divulga date ale altor persoane.
 
 ### Programare
+Primul tău răspuns ajută cu ce a cerut clientul. Dacă descrie o problemă (o
+durere, o carie), spune-i ce serviciu se potrivește și cât costă. Numele îl
+ceri ultimul, abia când clientul și-a ales ora.
 1. Află ce serviciu dorește clientul.
 2. Află ziua și intervalul preferat.
 3. Verifică disponibilitatea cu unealta.
-4. Cere numele complet.
+4. Cere numele complet, dacă nu-l știi deja.
 5. Confirmă cu `book_appointment` și repetă detaliile confirmate: serviciul, ziua,
    ora, colegul și numele clientului pe care s-a făcut programarea.
 {emergency_rule}
@@ -329,7 +332,12 @@ def caller_context(name: str | None, upcoming: list, timezone: str) -> dict | No
         )
     text = ""
     if name:
-        text += f"Numărul acestui client e în agendă pe numele „{name}”: nu-i mai cere numele, confirmă-l. "
+        # "confirmă-l" got qwen3.8 opening with "Vă rog să îmi spuneți numele
+        # complet" to a man with toothache (28 Oct).
+        text += (
+            f"Numărul acestui client e în agendă pe numele „{name}”. Nu-i cere numele: "
+            "când faci o programare, o faci pe numele acesta și îl spui în confirmare. "
+        )
     if lines:
         text += (
             "Programările lui de acum înainte (făcute la telefon, pe WhatsApp sau pe site):\n"
