@@ -233,6 +233,11 @@ class ConversationRepo:
     """
 
     MAX_TURNS = 24
+    #: Older messages are a past conversation. On 28 Oct (a Wednesday) the
+    #: model answered "Mâine, sâmbătă, avem ore libere" copied from Friday's
+    #: messages, without looking at the diary: nothing in the history says
+    #: when a line was written.
+    MAX_AGE_HOURS = 12
 
     async def _conversation_id(self, ctx: ChannelContext) -> str:
         row = await db.fetchrow(
@@ -257,11 +262,13 @@ class ConversationRepo:
             """
             select role, content from messages
             where conversation_id = $1
+              and created_at > now() - make_interval(hours => $3)
             order by created_at desc, id desc
             limit $2
             """,
             cid,
             self.MAX_TURNS,
+            self.MAX_AGE_HOURS,
         )
         return repair_history(
             [{"role": r["role"], "content": _as_json(r["content"])} for r in reversed(rows)]
