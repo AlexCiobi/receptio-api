@@ -563,6 +563,9 @@ def _stt(line: Line, vad):
             # The clinic's own words: on 14 Oct "un detartraj săptămâna asta"
             # came back "la unde tear tragi subțuna asta".
             keyterm=_keyterms(line),
+            # Out of Deepgram's Model Improvement Program: by default they may
+            # train on the calls, and our DPA promises the clinics nobody does.
+            mip_opt_out=True,
         )
     inference_stt._resolve_vad_for_model = lambda model, v: v
     return inference.STT(
